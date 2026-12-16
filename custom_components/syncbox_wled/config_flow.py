@@ -12,7 +12,8 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_DIRECTION, CONF_HOST, CONF_LED_COUNT, CONF_OFFSET, CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3,
-    CONF_SIDE_4, CONF_START_CORNER, DOMAIN,
+    CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST, CONF_SIDE_4, CONF_START_CORNER,
+    DOMAIN,
 )
 from .layout import CORNERS, DIRECTIONS
 
@@ -103,13 +104,87 @@ class SyncBoxConfigFlow(ConfigFlow, domain=DOMAIN):
         return SyncBoxOptionsFlow()
 
 
+async def _hue_pair(hass, host: str) -> tuple[dict | None, str | None]:
+    """Create a Hue app key + entertainment clientkey. Needs the bridge's link button pressed."""
+    try:
+        async with async_get_clientsession(hass, verify_ssl=False).post(
+                f"https://{host}/api", json={"devicetype": "syncbox_wled#homeassistant", "generateclientkey": True},
+                timeout=5) as r:
+            res = (await r.json(content_type=None))[0]
+    except Exception:  # noqa: BLE001
+        return None, "hue_cannot_connect"
+    if "success" in res:
+        return {CONF_HUE_APP_KEY: res["success"]["username"], CONF_HUE_CLIENT_KEY: res["success"]["clientkey"]}, None
+    return None, "hue_link_button" if res.get("error", {}).get("type") == 101 else "hue_cannot_connect"
+
+
+async def _hue_areas(hass, host: str, app_key: str) -> dict[str, str] | None:
+    try:
+        async with async_get_clientsession(hass, verify_ssl=False).get(
+                f"https://{host}/clip/v2/resource/entertainment_configuration",
+                headers={"hue-application-key": app_key}, timeout=5) as r:
+            data = await r.json(content_type=None)
+        return {c["id"]: c["metadata"]["name"] for c in data["data"]}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class SyncBoxOptionsFlow(OptionsFlow):
+    def __init__(self) -> None:
+        self._hue: dict[str, Any] = {}
+
+    @property
+    def _cfg(self) -> dict[str, Any]:
+        return {**self.config_entry.data, **self.config_entry.options}
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        cfg = {**self.config_entry.data, **self.config_entry.options}
+        menu = ["layout", "hue"]
+        if self._cfg.get(CONF_HUE_CONFIG):
+            menu.append("hue_remove")
+        return self.async_show_menu(step_id="init", menu_options=menu)
+
+    async def async_step_layout(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        cfg = self._cfg
         errors: dict[str, str] = {}
         if user_input is not None:
             errors = _check(user_input, int(cfg[CONF_LED_COUNT]))
             if not errors:
-                return self.async_create_entry(data=user_input)
-        return self.async_show_form(step_id="init", data_schema=_layout_schema(user_input or cfg), errors=errors,
+                return self.async_create_entry(data={**self.config_entry.options, **user_input})
+        return self.async_show_form(step_id="layout", data_schema=_layout_schema(user_input or cfg), errors=errors,
                                     description_placeholders={"leds": str(cfg[CONF_LED_COUNT])})
+
+    async def async_step_hue(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Bridge address; pair with the link button unless we already have keys for it."""
+        cfg = self._cfg
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = user_input[CONF_HUE_HOST].strip()
+            if cfg.get(CONF_HUE_HOST) == host and cfg.get(CONF_HUE_CLIENT_KEY):
+                keys, err = {k: cfg[k] for k in (CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY)}, None
+            else:
+                keys, err = await _hue_pair(self.hass, host)
+            if err:
+                errors["base"] = err
+            else:
+                self._hue = {CONF_HUE_HOST: host, **keys}
+                return await self.async_step_hue_area()
+        default = cfg.get(CONF_HUE_HOST) or next(
+            (e.data.get("host") for e in self.hass.config_entries.async_entries("hue") if e.data.get("host")), "")
+        return self.async_show_form(step_id="hue", errors=errors, data_schema=vol.Schema(
+            {vol.Required(CONF_HUE_HOST, default=default): str}))
+
+    async def async_step_hue_area(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data={**self.config_entry.options, **self._hue, **user_input})
+        areas = await _hue_areas(self.hass, self._hue[CONF_HUE_HOST], self._hue[CONF_HUE_APP_KEY])
+        if not areas:
+            return self.async_abort(reason="hue_no_areas")
+        opts = [selector.SelectOptionDict(value=k, label=v) for k, v in areas.items()]
+        return self.async_show_form(step_id="hue_area", data_schema=vol.Schema({
+            vol.Required(CONF_HUE_CONFIG, default=self._cfg.get(CONF_HUE_CONFIG, opts[0]["value"])):
+                selector.SelectSelector(selector.SelectSelectorConfig(options=opts))}))
+
+    async def async_step_hue_remove(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        opts = {k: v for k, v in self.config_entry.options.items()
+                if k not in (CONF_HUE_HOST, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG)}
+        return self.async_create_entry(data=opts)

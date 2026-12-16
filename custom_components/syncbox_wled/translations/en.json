@@ -4,7 +4,9 @@
       "user": {
         "title": "WLED to drive",
         "description": "Pick the WLED controller that should follow the sync box. The sync box only broadcasts while Wi-Fi sync is turned on in its app.",
-        "data": {"host": "WLED host or IP"}
+        "data": {
+          "host": "WLED host or IP"
+        }
       },
       "layout": {
         "title": "LED layout",
@@ -12,7 +14,10 @@
         "data": {
           "start_corner": "Corner where LED 0 is",
           "direction": "From that corner the strip first runs…",
-          "side_1": "LEDs on side 1", "side_2": "LEDs on side 2", "side_3": "LEDs on side 3", "side_4": "LEDs on side 4",
+          "side_1": "LEDs on side 1",
+          "side_2": "LEDs on side 2",
+          "side_3": "LEDs on side 3",
+          "side_4": "LEDs on side 4",
           "offset": "Offset (dark LEDs at the start)"
         }
       }
@@ -22,37 +27,112 @@
       "too_many_leds": "The sides plus offset use more LEDs than the controller has.",
       "side_too_short": "Every side needs at least 1 LED."
     },
-    "abort": {"already_configured": "This WLED controller is already set up."}
+    "abort": {
+      "already_configured": "This WLED controller is already set up."
+    }
   },
   "options": {
     "step": {
       "init": {
+        "title": "Sync Box options",
+        "menu_options": {
+          "layout": "LED layout",
+          "hue": "Philips Hue Entertainment (stream to Hue lamps)",
+          "hue_remove": "Stop using Hue"
+        }
+      },
+      "layout": {
         "title": "LED layout",
         "description": "{leds} LEDs on this WLED. TV is on the front wall.",
         "data": {
           "start_corner": "Corner where LED 0 is",
           "direction": "From that corner the strip first runs…",
-          "side_1": "LEDs on side 1", "side_2": "LEDs on side 2", "side_3": "LEDs on side 3", "side_4": "LEDs on side 4",
+          "side_1": "LEDs on side 1",
+          "side_2": "LEDs on side 2",
+          "side_3": "LEDs on side 3",
+          "side_4": "LEDs on side 4",
           "offset": "Offset (dark LEDs at the start)"
+        }
+      },
+      "hue": {
+        "title": "Hue bridge",
+        "description": "Enter the Hue bridge address. If this integration isn't paired with it yet, press the round link button on top of the bridge first, then submit within 30 seconds.\n\nCreate an entertainment area in the Hue app first (Settings → Entertainment areas) containing the lamps to sync. Lamps placed left/right and high/low in the area follow that part of the screen.",
+        "data": {
+          "hue_host": "Hue bridge IP"
+        }
+      },
+      "hue_area": {
+        "title": "Entertainment area",
+        "description": "While syncing, the bridge locks these lamps to the stream; normal control resumes a few seconds after the screen stops.",
+        "data": {
+          "hue_entertainment_config": "Entertainment area"
         }
       }
     },
     "error": {
       "too_many_leds": "The sides plus offset use more LEDs than the controller has.",
-      "side_too_short": "Every side needs at least 1 LED."
+      "side_too_short": "Every side needs at least 1 LED.",
+      "hue_link_button": "Press the link button on the Hue bridge, then submit again.",
+      "hue_cannot_connect": "Couldn't reach a Hue bridge at that address."
+    },
+    "abort": {
+      "hue_no_areas": "No entertainment areas found on the bridge. Create one in the Hue app first."
     }
   },
   "selector": {
-    "corner": {"options": {"front_right": "Front right (TV wall)", "front_left": "Front left (TV wall)", "back_left": "Back left", "back_right": "Back right"}},
-    "direction": {"options": {"toward_front": "Along the front/back wall", "toward_side": "Along a side wall"}}
+    "corner": {
+      "options": {
+        "front_right": "Front right (TV wall)",
+        "front_left": "Front left (TV wall)",
+        "back_left": "Back left",
+        "back_right": "Back right"
+      }
+    },
+    "direction": {
+      "options": {
+        "toward_front": "Along the front/back wall",
+        "toward_side": "Along a side wall"
+      }
+    }
   },
   "entity": {
-    "switch": {"sync": {"name": "Screen sync"}},
-    "number": {"brightness": {"name": "Brightness"}, "smoothing": {"name": "Smoothing"}, "snap": {"name": "Snap threshold"}},
-    "sensor": {
-      "colour_average": {"name": "Screen colour"}, "colour_left": {"name": "Screen left colour"},
-      "colour_right": {"name": "Screen right colour"}, "rate": {"name": "Update rate"}
+    "switch": {
+      "sync": {
+        "name": "Screen sync"
+      },
+      "hue_sync": {
+        "name": "Hue sync"
+      }
     },
-    "binary_sensor": {"streaming": {"name": "Streaming"}}
+    "number": {
+      "brightness": {
+        "name": "Brightness"
+      },
+      "smoothing": {
+        "name": "Smoothing"
+      },
+      "snap": {
+        "name": "Snap threshold"
+      }
+    },
+    "sensor": {
+      "colour_average": {
+        "name": "Screen colour"
+      },
+      "colour_left": {
+        "name": "Screen left colour"
+      },
+      "colour_right": {
+        "name": "Screen right colour"
+      },
+      "rate": {
+        "name": "Update rate"
+      }
+    },
+    "binary_sensor": {
+      "streaming": {
+        "name": "Streaming"
+      }
+    }
   }
 }

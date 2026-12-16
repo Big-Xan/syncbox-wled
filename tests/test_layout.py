@@ -22,3 +22,17 @@ def test_directions_and_corners():
 def test_offset_leaves_leading_leds_dark():
     out = Mapper(LoopLayout(offset=10, side_lengths=(10, 5, 10, 5)), 50).render([(200, 200, 200)] * 24, 6, 4)
     assert out[:30] == bytes(30) and out[30] == 200
+
+
+def test_hue_channel_zone():
+    import importlib.util, pathlib, sys, types
+    # hue_output imports aiohttp + package-relative modules; test the pure function only
+    src = (pathlib.Path(__file__).parents[1] / "custom_components/syncbox_wled/hue_output.py").read_text()
+    fn = src[src.index("def channel_zone"):src.index("class HueOutput")]
+    ns: dict = {}
+    exec("from __future__ import annotations\n" + fn, ns)
+    cz = ns["channel_zone"]
+    assert cz(-1, 1, 6, 4) == (0, 0)      # top-left
+    assert cz(1, -1, 6, 4) == (3, 5)      # bottom-right
+    assert cz(0.9, 0, 6, 4)[1] == 5       # right-hand lamp -> right column
+    assert cz(-0.9, 0, 6, 4)[1] == 0

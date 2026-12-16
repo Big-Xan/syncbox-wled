@@ -10,6 +10,10 @@ CONF_SIDE_2 = "side_2"
 CONF_SIDE_3 = "side_3"
 CONF_SIDE_4 = "side_4"
 CONF_OFFSET = "offset"
+CONF_HUE_HOST = "hue_host"
+CONF_HUE_APP_KEY = "hue_app_key"
+CONF_HUE_CLIENT_KEY = "hue_client_key"
+CONF_HUE_CONFIG = "hue_entertainment_config"
 
 DDP_PORT = 4048
 FPS = 40

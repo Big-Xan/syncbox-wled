@@ -8,6 +8,16 @@ HDMI sync box (e.g. the FancyLEDs "HDMI 2.1 Fancy Sync Box") onto any WLED strip
 
 **Status:** ⚠️ experimental — tested on one box and one setup so far. Expect rough edges; reports with packet captures welcome.
 
+## Philips Hue (optional)
+
+Hue lamps can follow the screen too, at about 25 updates/second over the Hue Entertainment API (the same streaming the Hue Sync products use).
+
+1. In the Hue app create an **entertainment area** with the lamps you want. Their left/right and high/low positions choose which part of the screen each follows.
+2. In Home Assistant open this integration → **Configure → Philips Hue Entertainment**, enter the bridge IP, press the bridge's link button and submit, then pick the area.
+3. A **Hue sync** switch appears. While syncing, the bridge locks those lamps to the stream; they return to normal a few seconds after the screen stops.
+
+No extra libraries: the DTLS streaming client is built on `cryptography`, which Home Assistant already ships.
+
 ## How it works
 When **Wi-Fi sync** is enabled in the box's app, the box broadcasts its screen
 colours on UDP port 19875 (a 6 × 4 grid). This integration decodes that stream

@@ -1,0 +1,108 @@
+"""Hue Entertainment output: stream screen colours to a Hue entertainment area."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+import aiohttp
+
+from .hue_stream import HueStream, HueStreamError
+from .protocol import RGB
+
+_LOGGER = logging.getLogger(__name__)
+
+HUE_FPS = 25
+STOP_AFTER = 5.0  # s without screen data before releasing the lamps
+
+
+def channel_zone(x: float, z: float, cols: int, rows: int) -> tuple[int, int]:
+    """Map a Hue channel position (x: -1 left .. 1 right, z: -1 floor .. 1 ceiling) to a screen cell."""
+    col = round((max(-1.0, min(1.0, x)) + 1) / 2 * (cols - 1))
+    row = round((1 - (max(-1.0, min(1.0, z)) + 1) / 2) * (rows - 1))
+    return row, col
+
+
+class HueOutput:
+    def __init__(self, session: aiohttp.ClientSession, host: str, app_key: str, client_key: str, config_id: str) -> None:
+        self._session = session
+        self.host = host
+        self._app_key = app_key
+        self._client_key = client_key
+        self.config_id = config_id
+        self._stream: HueStream | None = None
+        self._channels: dict[int, tuple[float, float]] = {}  # id -> (x, z)
+        self._connecting = False
+        self._last_send = 0.0
+        self._last_data = 0.0
+        self._retry_after = 0.0
+        self.active = False
+        self.error: str | None = None
+
+    async def _api(self, method: str, body: dict | None = None) -> dict:
+        url = f"https://{self.host}/clip/v2/resource/entertainment_configuration/{self.config_id}"
+        async with self._session.request(method, url, json=body, ssl=False,
+                                         headers={"hue-application-key": self._app_key},
+                                         timeout=aiohttp.ClientTimeout(total=5)) as r:
+            return await r.json(content_type=None)
+
+    async def _start(self) -> None:
+        self._connecting = True
+        try:
+            info = await self._api("GET")
+            cfg = info["data"][0]
+            self._channels = {c["channel_id"]: (c["position"]["x"], c["position"]["z"]) for c in cfg["channels"]}
+            await self._api("PUT", {"action": "start"})
+            stream = HueStream(self.host, self._app_key, self._client_key, self.config_id)
+            await asyncio.get_running_loop().run_in_executor(None, stream.connect)
+            stream.sock.setblocking(False)  # type: ignore[union-attr]
+            self._stream = stream
+            self.active, self.error = True, None
+            _LOGGER.info("Hue entertainment streaming started on %s", self.host)
+        except (HueStreamError, OSError, aiohttp.ClientError, KeyError, IndexError, asyncio.TimeoutError) as err:
+            self.error = str(err) or type(err).__name__
+            self._retry_after = time.monotonic() + 15
+            _LOGGER.warning("Hue entertainment start failed: %s", self.error)
+        finally:
+            self._connecting = False
+
+    async def stop(self) -> None:
+        if self._stream:
+            self._stream.close()
+            self._stream = None
+        if self.active:
+            self.active = False
+            try:
+                await self._api("PUT", {"action": "stop"})
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                pass
+
+    def update(self, zones, cols: int, rows: int, brightness: float, streaming: bool) -> None:  # noqa: ANN001
+        """Called every engine tick from the event loop."""
+        now = time.monotonic()
+        if streaming:
+            self._last_data = now
+        elif self.active and now - self._last_data > STOP_AFTER:
+            asyncio.get_running_loop().create_task(self.stop())
+            return
+        if not streaming:
+            return
+        if not self._stream:
+            if not self._connecting and now >= self._retry_after:
+                asyncio.get_running_loop().create_task(self._start())
+            return
+        if now - self._last_send < 1 / HUE_FPS:
+            return
+        self._last_send = now
+        frame: dict[int, RGB] = {}
+        for ch, (x, z) in self._channels.items():
+            r, c = channel_zone(x, z, cols, rows)
+            v = zones[r * cols + c]
+            frame[ch] = tuple(min(255, int(v[i] * brightness)) for i in range(3))  # type: ignore[assignment]
+        try:
+            self._stream.send(frame)
+        except OSError as err:
+            self.error = str(err)
+            self._stream.close()
+            self._stream = None
+            self._retry_after = now + 5

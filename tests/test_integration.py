@@ -99,3 +99,31 @@ async def test_stream_to_ddp(hass):
     await hass.async_block_till_done()
     tx.close()
     wled.close()
+
+
+async def test_options_hue_pairing(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="127.0.0.1",
+                            data={"host": "127.0.0.1", "led_count": 300, **LAYOUT})
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.mock_title_hue_sync") is None  # no Hue until configured
+
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    assert r["type"] is FlowResultType.MENU and "hue" in r["menu_options"]
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {"next_step_id": "hue"})
+    with patch("custom_components.syncbox_wled.config_flow._hue_pair",
+               return_value=(None, "hue_link_button")):
+        bad = await hass.config_entries.options.async_configure(r["flow_id"], {"hue_host": "10.9.9.10"})
+    assert bad["errors"] == {"base": "hue_link_button"}
+    with patch("custom_components.syncbox_wled.config_flow._hue_pair",
+               return_value=({"hue_app_key": "k", "hue_client_key": "00" * 16}, None)), \
+         patch("custom_components.syncbox_wled.config_flow._hue_areas", return_value={"cfg1": "TV"}):
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"hue_host": "10.9.9.10"})
+        assert r["step_id"] == "hue_area"
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"hue_entertainment_config": "cfg1"})
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options["hue_entertainment_config"] == "cfg1"
+    assert hass.states.get("switch.mock_title_hue_sync") is not None  # reloaded with Hue
+    await hass.config_entries.async_unload(entry.entry_id)

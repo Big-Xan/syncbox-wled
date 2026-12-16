@@ -37,6 +37,8 @@ class SyncEngine:
         self.brightness = DEFAULT_BRIGHTNESS
         self.smoothing = DEFAULT_SMOOTHING
         self.snap = DEFAULT_SNAP
+        self.hue = None  # optional HueOutput
+        self.hue_enabled = True
         # live state
         self.frame: Frame | None = None
         self.last_rx = 0.0
@@ -76,6 +78,8 @@ class SyncEngine:
         self._task = loop.create_task(self._run(), name=f"syncbox_wled {self.host}")
 
     async def stop(self) -> None:
+        if self.hue is not None:
+            await self.hue.stop()
         if self._task:
             self._task.cancel()
             try:
@@ -102,7 +106,7 @@ class SyncEngine:
 
     def _step(self) -> bytes | None:
         f = self.frame
-        if not (self.enabled and f and self.streaming):
+        if not (f and self.streaming):
             return None
         if self._cur is None or len(self._cur) != len(f.zones):
             self._cur = [list(map(float, z)) for z in f.zones]
@@ -112,6 +116,8 @@ class SyncEngine:
             a = s + (1 - s) * min(1.0, delta / max(1.0, self.snap))  # big jumps snap through
             for j in range(3):
                 c[j] += (t[j] - c[j]) * a
+        if not self.enabled:
+            return None
         return self.mapper.render(self._cur, f.cols, f.rows, self.brightness / 100.0)
 
     async def _run(self) -> None:
@@ -122,6 +128,10 @@ class SyncEngine:
             data = self._step()
             if data:
                 self._send(data)
+            if self.hue is not None:
+                f = self.frame
+                live = bool(self.hue_enabled and f and self.streaming and self._cur)
+                self.hue.update(self._cur, f.cols if f else 0, f.rows if f else 0, self.brightness / 100.0, live)
             if start >= next_status:
                 self.rate = self._rx_count / STATUS_INTERVAL
                 self._rx_count = 0
