@@ -159,7 +159,12 @@ class SyncBoxOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             host = user_input[CONF_HUE_HOST].strip()
-            if cfg.get(CONF_HUE_HOST) == host and cfg.get(CONF_HUE_CLIENT_KEY):
+            if user_input.get(CONF_HUE_APP_KEY) and user_input.get(CONF_HUE_CLIENT_KEY):
+                keys, err = {CONF_HUE_APP_KEY: user_input[CONF_HUE_APP_KEY].strip(),
+                             CONF_HUE_CLIENT_KEY: user_input[CONF_HUE_CLIENT_KEY].strip()}, None
+                if await _hue_areas(self.hass, host, keys[CONF_HUE_APP_KEY]) is None:
+                    keys, err = None, "hue_bad_key"
+            elif cfg.get(CONF_HUE_HOST) == host and cfg.get(CONF_HUE_CLIENT_KEY):
                 keys, err = {k: cfg[k] for k in (CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY)}, None
             else:
                 keys, err = await _hue_pair(self.hass, host)
@@ -171,7 +176,9 @@ class SyncBoxOptionsFlow(OptionsFlow):
         default = cfg.get(CONF_HUE_HOST) or next(
             (e.data.get("host") for e in self.hass.config_entries.async_entries("hue") if e.data.get("host")), "")
         return self.async_show_form(step_id="hue", errors=errors, data_schema=vol.Schema(
-            {vol.Required(CONF_HUE_HOST, default=default): str}))
+            {vol.Required(CONF_HUE_HOST, default=default): str,
+             vol.Optional(CONF_HUE_APP_KEY): str,
+             vol.Optional(CONF_HUE_CLIENT_KEY): str}))
 
     async def async_step_hue_area(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:

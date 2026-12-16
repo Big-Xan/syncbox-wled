@@ -56,9 +56,11 @@
       },
       "hue": {
         "title": "Hue bridge",
-        "description": "Enter the Hue bridge address. If this integration isn't paired with it yet, press the round link button on top of the bridge first, then submit within 30 seconds.\n\nCreate an entertainment area in the Hue app first (Settings → Entertainment areas) containing the lamps to sync. Lamps placed left/right and high/low in the area follow that part of the screen.",
+        "description": "Enter the Hue bridge address. If this integration isn't paired with it yet, press the round link button on top of the bridge first, then submit within 30 seconds.\n\nAlready have an entertainment-capable key (application key + clientkey)? Fill both in and no button press is needed.\n\nCreate an entertainment area in the Hue app first (Settings → Entertainment areas) containing the lamps to sync. Lamps placed left/right and high/low in the area follow that part of the screen.",
         "data": {
-          "hue_host": "Hue bridge IP"
+          "hue_host": "Hue bridge IP",
+          "hue_app_key": "Application key (optional)",
+          "hue_client_key": "Client key (optional)"
         }
       },
       "hue_area": {
@@ -73,7 +75,8 @@
       "too_many_leds": "The sides plus offset use more LEDs than the controller has.",
       "side_too_short": "Every side needs at least 1 LED.",
       "hue_link_button": "Press the link button on the Hue bridge, then submit again.",
-      "hue_cannot_connect": "Couldn't reach a Hue bridge at that address."
+      "hue_cannot_connect": "Couldn't reach a Hue bridge at that address.",
+      "hue_bad_key": "The bridge rejected that application key."
     },
     "abort": {
       "hue_no_areas": "No entertainment areas found on the bridge. Create one in the Hue app first."
