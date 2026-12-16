@@ -1,0 +1,58 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "WLED to drive",
+        "description": "Pick the WLED controller that should follow the sync box. The sync box only broadcasts while Wi-Fi sync is turned on in its app.",
+        "data": {"host": "WLED host or IP"}
+      },
+      "layout": {
+        "title": "LED layout",
+        "description": "Describe the LED loop around the room ({leds} LEDs on this WLED). The TV is on the front wall. Side 1 is the first wall the strip runs along from the start corner; sides 2-4 follow in order. Offset = dark LEDs before the loop starts.",
+        "data": {
+          "start_corner": "Corner where LED 0 is",
+          "direction": "From that corner the strip first runs…",
+          "side_1": "LEDs on side 1", "side_2": "LEDs on side 2", "side_3": "LEDs on side 3", "side_4": "LEDs on side 4",
+          "offset": "Offset (dark LEDs at the start)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Couldn't reach a WLED controller at that address.",
+      "too_many_leds": "The sides plus offset use more LEDs than the controller has.",
+      "side_too_short": "Every side needs at least 1 LED."
+    },
+    "abort": {"already_configured": "This WLED controller is already set up."}
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "LED layout",
+        "description": "{leds} LEDs on this WLED. TV is on the front wall.",
+        "data": {
+          "start_corner": "Corner where LED 0 is",
+          "direction": "From that corner the strip first runs…",
+          "side_1": "LEDs on side 1", "side_2": "LEDs on side 2", "side_3": "LEDs on side 3", "side_4": "LEDs on side 4",
+          "offset": "Offset (dark LEDs at the start)"
+        }
+      }
+    },
+    "error": {
+      "too_many_leds": "The sides plus offset use more LEDs than the controller has.",
+      "side_too_short": "Every side needs at least 1 LED."
+    }
+  },
+  "selector": {
+    "corner": {"options": {"front_right": "Front right (TV wall)", "front_left": "Front left (TV wall)", "back_left": "Back left", "back_right": "Back right"}},
+    "direction": {"options": {"toward_front": "Along the front/back wall", "toward_side": "Along a side wall"}}
+  },
+  "entity": {
+    "switch": {"sync": {"name": "Screen sync"}},
+    "number": {"brightness": {"name": "Brightness"}, "smoothing": {"name": "Smoothing"}, "snap": {"name": "Snap threshold"}},
+    "sensor": {
+      "colour_average": {"name": "Screen colour"}, "colour_left": {"name": "Screen left colour"},
+      "colour_right": {"name": "Screen right colour"}, "rate": {"name": "Update rate"}
+    },
+    "binary_sensor": {"streaming": {"name": "Streaming"}}
+  }
+}

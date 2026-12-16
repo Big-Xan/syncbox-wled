@@ -1,0 +1,24 @@
+from syncbox_wled.layout import LoopLayout, Mapper, keyframes
+
+def test_reference_ceiling_layout():
+    # Reference 300-LED ceiling tray: FR=0, FL=94, BL=138, BR=233, end=276
+    kf = keyframes(LoopLayout(), 6, 4)
+    at = {round(p): z for p, z in kf}
+    assert at[0] == 5 and at[94] in (0, 6) and at[138] in (18,) and at[233] in (23, 17) and at[276] == 5
+    zones = [(i * 10, 0, 0) for i in range(24)]
+    out = Mapper(LoopLayout(), 300).render(zones, 6, 4)
+    red = [out[i * 3] for i in (0, 94, 138, 233, 276, 277, 299)]
+    assert red == [50, 0, 180, 230, 50, 0, 0]
+
+def test_directions_and_corners():
+    for start in ("front_right", "front_left", "back_left", "back_right"):
+        for d in ("toward_front", "toward_side"):
+            path = LoopLayout(start_corner=start, direction=d).corner_path()
+            assert path[0] == path[-1] == start and len(set(path[:4])) == 4
+            second = path[1]
+            same_wall = start.split("_")[0] == second.split("_")[0]
+            assert same_wall == (d == "toward_front")
+
+def test_offset_leaves_leading_leds_dark():
+    out = Mapper(LoopLayout(offset=10, side_lengths=(10, 5, 10, 5)), 50).render([(200, 200, 200)] * 24, 6, 4)
+    assert out[:30] == bytes(30) and out[30] == 200
