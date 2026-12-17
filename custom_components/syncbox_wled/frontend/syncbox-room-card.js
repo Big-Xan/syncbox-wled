@@ -72,8 +72,8 @@ const rgb = c => c ? `rgb(${c.map(v => clamp(Math.round(v), 0, 255)).join(",")})
 
 class SyncBoxRoomCard extends HTMLElement {
   setConfig(config) { this._config = config || {}; }
-  getCardSize() { return 9; }
-  getGridOptions() { return { columns: "full", rows: 9, min_rows: 6 }; }
+  getCardSize() { return 12; }
+  getGridOptions() { return { columns: "full", rows: "auto" }; }  // height follows the content
   static getStubConfig() { return {}; }
 
   set hass(hass) {
