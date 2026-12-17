@@ -133,7 +133,8 @@ _ROOM = vol.Schema({
     vol.Required("depth"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=50)),
     vol.Required("height"): vol.All(vol.Coerce(float), vol.Range(min=1, max=10)),
     vol.Required("objects"): [_OBJECT],
-    vol.Optional("tv"): vol.Schema({vol.Required("x"): vol.Coerce(float),
+    vol.Optional("tv"): vol.Schema({vol.Optional("wall"): vol.In(["front", "right", "back", "left"]),
+                                    vol.Optional("pos"): vol.Coerce(float), vol.Optional("x"): vol.Coerce(float),
                                     vol.Required("width"): vol.All(vol.Coerce(float), vol.Range(min=0.1))}),
 }, extra=vol.ALLOW_EXTRA)
 

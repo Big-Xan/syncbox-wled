@@ -1,6 +1,6 @@
 """Room model: where lights physically are -> which part of the screen they follow. No HA imports.
 
-Coordinates are metres, viewed from above with the TV on the front wall:
+Coordinates are metres, viewed from above (the plan's top edge is called "front"; the TV may be on any wall):
 
     x  0 = left wall ... width = right wall   (left/right as seen facing the TV)
     y  0 = front (TV) wall ... depth = back wall
@@ -8,10 +8,11 @@ Coordinates are metres, viewed from above with the TV on the front wall:
 
 Projection onto the screen (u = 0 left .. 1 right, v = 0 top .. 1 bottom):
 
-    u = 0.5 + (x - tv_x) / (2 * max(tv_x, width - tv_x))   left/right relative to the TV
-                                          (tv_x = TV centre along the front wall; = x / width if centred)
+    The TV can be on any wall ("tv": {"wall", "pos", "width"}); everything is seen by someone facing it:
+    along = left->right along the TV wall, away = distance from it.
+    u = 0.5 + (along - tv_pos) / (2 * max(tv_pos, wall_length - tv_pos))
     v = 1 - z / height                    for anything on/near the floor or walls
-    v = y / depth                         for objects on the ceiling (z >= 85% of height):
+    v = away / room_extent                for objects on the ceiling (z >= 85% of height):
                                           front of the ceiling = top of the screen,
                                           back of the ceiling = bottom.
 
@@ -22,7 +23,7 @@ Room JSON (stored per sync box):
         {"id": "...", "output": "<subentry_id>", "kind": "point", "channel": null, "x":..,"y":..,"z":..},
         {"id": "...", "output": "<subentry_id>", "kind": "path", "closed": true, "close_led": 276,
          "points": [{"x":..,"y":..,"z":..,"led":0}, {...,"led":93}, ...]}],
-     "tv": {"x": 2.5, "width": 1.4}}
+     "tv": {"wall": "front", "pos": 2.5, "width": 1.4}}
 
 A closed path runs back from its last corner to the first; ``close_led`` is the LED
 number where it arrives back at the first corner.
@@ -36,16 +37,47 @@ from __future__ import annotations
 CEILING_FRACTION = 0.85
 
 
+WALLS = ("front", "right", "back", "left")
+
+
+def tv_of(room: dict) -> dict:
+    """TV as {wall, pos, width}: pos = centre along that wall, measured left->right as seen facing it.
+
+    v0.4.2 stored {"x", "width"} (always on the front wall); that still works.
+    """
+    w, d = float(room["width"]), float(room["depth"])
+    t = room.get("tv") or {}
+    wall = t.get("wall", "front") if t.get("wall") in WALLS else "front"
+    length = w if wall in ("front", "back") else d
+    pos = t.get("pos", t.get("x", length / 2))
+    return {"wall": wall, "pos": min(length, max(0.0, float(pos))), "width": float(t.get("width", min(length * 0.4, 1.6)))}
+
+
+def to_local(p: dict, room: dict) -> tuple[float, float, float, float]:
+    """(along, away, wall_length, room_extent): the point seen by someone facing the TV.
+
+    along = left->right along the TV wall, away = distance out from the TV wall.
+    """
+    w, d = float(room["width"]), float(room["depth"])
+    x, y = float(p["x"]), float(p["y"])
+    wall = tv_of(room)["wall"]
+    if wall == "front":
+        return x, y, w, d
+    if wall == "back":
+        return w - x, d - y, w, d
+    if wall == "left":
+        return d - y, x, d, w
+    return y, w - x, d, w  # right
+
+
 def to_uv(p: dict, room: dict) -> tuple[float, float]:
-    w, d, h = float(room["width"]), float(room["depth"]), float(room["height"])
-    tx = min(w, max(0.0, float((room.get("tv") or {}).get("x", w / 2))))
-    half = max(tx, w - tx, 1e-6)
-    u = min(1.0, max(0.0, 0.5 + (float(p["x"]) - tx) / (2 * half)))
+    h = float(room["height"])
+    along, away, length, extent = to_local(p, room)
+    tx = tv_of(room)["pos"]
+    half = max(tx, length - tx, 1e-6)
+    u = min(1.0, max(0.0, 0.5 + (along - tx) / (2 * half)))
     z = float(p.get("z", 0))
-    if z >= CEILING_FRACTION * h:
-        v = float(p["y"]) / d
-    else:
-        v = 1.0 - z / h
+    v = away / extent if z >= CEILING_FRACTION * h else 1.0 - z / h
     return u, min(1.0, max(0.0, v))
 
 

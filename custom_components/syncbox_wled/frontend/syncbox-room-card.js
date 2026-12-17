@@ -16,15 +16,37 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const round = (v, s = SNAP) => Math.round(v / s) * s;
 const uid = () => Math.random().toString(36).slice(2, 10);
 
+const WALLS = ["front", "right", "back", "left"];
+const wallLen = (room, wall) => (wall === "front" || wall === "back") ? room.width : room.depth;
+
+// TV = {wall, pos, width}; pos = centre along the wall, left->right as seen facing it (mirrors roommap.tv_of)
 function tvOf(room) {
-  const t = room.tv || {};
-  return { x: clamp(t.x ?? room.width / 2, 0, room.width), width: t.width ?? Math.min(room.width * 0.4, 1.6) };
+  const t = room.tv || {}, wall = WALLS.includes(t.wall) ? t.wall : "front", L = wallLen(room, wall);
+  return { wall, pos: clamp(t.pos ?? t.x ?? L / 2, 0, L), width: t.width ?? Math.min(L * 0.4, 1.6) };
+}
+
+// a point as seen by someone facing the TV: [along, away, wallLength, roomExtent] (mirrors roommap.to_local)
+function toLocal(p, room) {
+  const w = room.width, d = room.depth, wall = tvOf(room).wall;
+  if (wall === "front") return [p.x, p.y, w, d];
+  if (wall === "back") return [w - p.x, d - p.y, w, d];
+  if (wall === "left") return [d - p.y, p.x, d, w];
+  return [p.y, w - p.x, d, w];
+}
+
+// plan coordinates of a spot on the TV wall at distance `along` (and its direction along the wall)
+function wallPoint(room, wall, along) {
+  const w = room.width, d = room.depth;
+  if (wall === "front") return { x: along, y: 0, horiz: true };
+  if (wall === "back") return { x: w - along, y: d, horiz: true };
+  if (wall === "left") return { x: 0, y: d - along, horiz: false };
+  return { x: w, y: along, horiz: false };
 }
 
 function toUV(p, room) {
-  const tx = tvOf(room).x, half = Math.max(tx, room.width - tx, 1e-6);
-  const u = clamp(0.5 + (p.x - tx) / (2 * half), 0, 1);
-  const v = p.z >= CEILING * room.height ? p.y / room.depth : 1 - p.z / room.height;
+  const [along, away, L, extent] = toLocal(p, room), tx = tvOf(room).pos, half = Math.max(tx, L - tx, 1e-6);
+  const u = clamp(0.5 + (along - tx) / (2 * half), 0, 1);
+  const v = p.z >= CEILING * room.height ? away / extent : 1 - p.z / room.height;
   return [u, clamp(v, 0, 1)];
 }
 
@@ -179,7 +201,7 @@ class SyncBoxRoomCard extends HTMLElement {
       </div>
       <div class="body">
         <div class="planbox"><svg id="plan"></svg>
-          <div class="hint">Top-down view, TV at the top. Drag lamps and strip corners; heights are in the panel.</div></div>
+          <div class="hint">Top-down view. Drag the TV onto any wall, and lamps and strip corners to where they are; heights are in the panel.</div></div>
         <div class="side">
           <div class="screen"><div class="lbl">Screen</div><div id="screen"></div></div>
           <div id="panel"></div>
@@ -191,7 +213,6 @@ class SyncBoxRoomCard extends HTMLElement {
       $(id).addEventListener("change", e => {
         const v = this._m(parseFloat(e.target.value));
         if (v >= (key === "height" ? 1 : 0.5)) {
-          if (key === "width" && this._room.tv) this._room.tv.x = clamp(this._room.tv.x * v / this._room.width, 0, v);
           this._room[key] = +v.toFixed(3); this._changed(true);
         }
       });
@@ -232,12 +253,13 @@ class SyncBoxRoomCard extends HTMLElement {
     const gs = this._imp ? 0.6096 : 1;  // grid: 2 ft or 1 m
     for (let x = gs; x < r.width - 1e-6; x += gs) g += `<line class="grid" x1="${x}" y1="0" x2="${x}" y2="${r.depth}"/>`;
     for (let y = gs; y < r.depth - 1e-6; y += gs) g += `<line class="grid" x1="0" y1="${y}" x2="${r.width}" y2="${y}"/>`;
-    g += `<g class="tvh ${tvSel ? "vsel" : ""}"><rect class="tv" x="${tv.x - tv.width / 2}" y="-0.16" width="${tv.width}" height="0.16" rx="0.03"/>
-          <text class="walltxt" x="${tv.x}" y="-0.25">TV</text></g>
-          <text class="walltxt" x="${r.width / 2}" y="-0.45">front wall</text>
-          <text class="walltxt" x="${r.width / 2}" y="${r.depth + 0.4}">back</text>
-          <text class="walltxt" x="-0.35" y="${r.depth / 2}" transform="rotate(-90 -0.35 ${r.depth / 2})">left</text>
-          <text class="walltxt" x="${r.width + 0.35}" y="${r.depth / 2}" transform="rotate(90 ${r.width + 0.35} ${r.depth / 2})">right</text>`;
+    {
+      const c = wallPoint(r, tv.wall, tv.pos), t = 0.16, out = { front: [0, -1], back: [0, 1], left: [-1, 0], right: [1, 0] }[tv.wall];
+      const rx = c.horiz ? c.x - tv.width / 2 : (out[0] < 0 ? -t : c.x), ry = c.horiz ? (out[1] < 0 ? -t : c.y) : c.y - tv.width / 2;
+      const lx = c.x + out[0] * 0.3, ly = c.y + out[1] * 0.3 + (c.horiz ? 0.05 : 0.05);
+      g += `<g class="tvh ${tvSel ? "vsel" : ""}"><rect class="tv" x="${rx}" y="${ry}" width="${c.horiz ? tv.width : t}" height="${c.horiz ? t : tv.width}" rx="0.03"/>
+            <text class="walltxt" x="${lx}" y="${ly}">TV</text></g>`;
+    }
     r.objects.forEach((o, oi) => {
       const col = this._colour[o.output] || "#888", sel = this._sel && this._sel.obj === oi;
       if (o.kind === "path") {
@@ -304,11 +326,17 @@ class SyncBoxRoomCard extends HTMLElement {
   _dragTv(e) {
     e.stopPropagation(); e.preventDefault();
     this._sel = { tv: true }; this._drawAll();
-    const r = this._room, start = this._svgPoint(e).x, x0 = tvOf(r).x;
+    const r = this._room;
     const move = ev => {
-      let x = clamp(x0 + this._svgPoint(ev).x - start, 0, r.width);
-      if (Math.abs(x - r.width / 2) < WALL_SNAP) x = r.width / 2;  // snap to centre
-      r.tv = { ...tvOf(r), x: +round(x).toFixed(3) };
+      // follow the pointer to the nearest wall
+      const q = this._svgPoint(ev), px = clamp(q.x, 0, r.width), py = clamp(q.y, 0, r.depth);
+      const dist = { front: py, back: r.depth - py, left: px, right: r.width - px };
+      const wall = WALLS.reduce((a, b) => dist[b] < dist[a] ? b : a);
+      let pos = { front: px, back: r.width - px, left: r.depth - py, right: py }[wall];
+      const L = wallLen(r, wall);
+      if (Math.abs(pos - L / 2) < WALL_SNAP) pos = L / 2;  // snap to the middle of the wall
+      const { width } = tvOf(r);
+      r.tv = { wall, pos: +round(pos).toFixed(3), width: Math.min(width, L) };
       this._dirty = true; this._drawPlan(); this._drawScreen();
     };
     const up = () => {
@@ -376,16 +404,18 @@ class SyncBoxRoomCard extends HTMLElement {
     if (this._sel.tv) {
       const tv = tvOf(r);
       el.innerHTML = `<div class="ptitle">TV</div>
-        <div class="row">Centre from left wall <input data-k="x" type="number" step="${this._step}" value="${this._d(tv.x)}"> ${this._u}</div>
+        <div class="row">Wall <select data-k="wall">${WALLS.map(w => `<option value="${w}" ${w === tv.wall ? "selected" : ""}>${{ front: "Top", right: "Right", back: "Bottom", left: "Left" }[w]} (on the plan)</option>`).join("")}</select></div>
+        <div class="row">Centre <input data-k="pos" type="number" step="${this._step}" value="${this._d(tv.pos)}"> ${this._u} from the wall's left end, facing it</div>
         <div class="row">Width <input data-k="width" type="number" step="${this._step}" value="${this._d(tv.width)}"> ${this._u}</div>
         <div class="btns"><button data-act="centre">Centre on wall</button></div>
         <div class="muted">Lights follow the screen relative to the TV: anything left of it follows the left of the picture.</div>`;
-      el.querySelectorAll("input").forEach(i => i.addEventListener("change", e => {
-        const v = this._m(e.target.value);
-        r.tv = { ...tv, [e.target.dataset.k]: e.target.dataset.k === "x" ? clamp(v, 0, r.width) : clamp(v, 0.1, r.width) };
+      el.querySelectorAll("input, select").forEach(i => i.addEventListener("change", e => {
+        const k = e.target.dataset.k, L = wallLen(r, tv.wall);
+        if (k === "wall") r.tv = { ...tv, wall: e.target.value, pos: wallLen(r, e.target.value) / 2 };
+        else r.tv = { ...tv, [k]: clamp(this._m(e.target.value), k === "pos" ? 0 : 0.1, L) };
         this._changed(true);
       }));
-      el.querySelector("[data-act=centre]").addEventListener("click", () => { r.tv = { ...tvOf(r), x: r.width / 2 }; this._changed(true); });
+      el.querySelector("[data-act=centre]").addEventListener("click", () => { r.tv = { ...tv, pos: wallLen(r, tv.wall) / 2 }; this._changed(true); });
       return;
     }
     const o = r.objects[this._sel.obj];
@@ -526,7 +556,7 @@ const CSS = `
   .mark { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #000; pointer-events: none; }
   .room { fill: var(--secondary-background-color); stroke: var(--primary-text-color); stroke-width: .04; }
   .grid { stroke: var(--divider-color); stroke-width: .01; }
-  .tv { fill: var(--primary-text-color); } .tvh { cursor: ew-resize; } .tvh.vsel .tv { fill: var(--primary-color); }
+  .tv { fill: var(--primary-text-color); } .tvh { cursor: grab; } .tvh.vsel .tv { fill: var(--primary-color); }
   .walltxt { font-size: .16px; fill: var(--secondary-text-color); text-anchor: middle; }
   .path { fill: none; stroke-width: .05; stroke-opacity: .35; cursor: pointer; }
   .path.sel { stroke-opacity: .8; }
