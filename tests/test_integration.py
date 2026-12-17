@@ -199,3 +199,42 @@ async def test_room_api(hass, hass_ws_client):
     await hass.async_block_till_done()
     assert any(type(o).__name__ == "LightOutput" and o.room == (0.0, 1.0) for o in entry.runtime_data.outputs)
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_room_add_output(hass, hass_ws_client):
+    hass.states.async_set("light.porch", "on", {"supported_color_modes": ["xy"], "friendly_name": "Porch"})
+    hass.states.async_set("light.plain", "on", {"supported_color_modes": ["brightness"], "friendly_name": "Plain"})
+    entry = MockConfigEntry(domain=DOMAIN, version=2, unique_id=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client(hass)
+
+    await ws.send_json({"id": 1, "type": "syncbox_wled/room/get"})
+    cands = (await ws.receive_json())["result"]["candidates"]
+    assert [l["entity_id"] for l in cands["lights"]] == ["light.porch"]  # colour lights only
+
+    await ws.send_json({"id": 2, "type": "syncbox_wled/room/add_output", "kind": "light", "entity_id": ["light.porch"]})
+    r = await ws.receive_json()
+    assert r["success"] and r["result"]["title"] == "Porch"
+    with patch("custom_components.syncbox_wled.config_flow._wled_info",
+               return_value={"name": "Fridge", "leds": {"count": 30}}):
+        await ws.send_json({"id": 3, "type": "syncbox_wled/room/add_output", "kind": "wled", "host": "10.9.9.7"})
+        assert (await ws.receive_json())["success"]
+    with patch("custom_components.syncbox_wled.config_flow._wled_info", return_value=None):
+        await ws.send_json({"id": 4, "type": "syncbox_wled/room/add_output", "kind": "wled", "host": "10.9.9.6"})
+        assert not (await ws.receive_json())["success"]
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_get_entry(entry.entry_id)
+    assert sorted(s.subentry_type for s in entry.subentries.values()) == ["light", "wled"]
+    assert len(entry.runtime_data.outputs) == 2
+
+    # place the porch light outside the room: allowed, follows the nearest screen edge
+    lid = next(s for s in entry.subentries.values() if s.subentry_type == "light").subentry_id
+    await ws.send_json({"id": 5, "type": "syncbox_wled/room/save", "room": {
+        "width": 5, "depth": 4, "height": 2.5,
+        "objects": [{"id": "p", "output": lid, "kind": "point", "channel": None, "x": -1.5, "y": 1, "z": 1.25}]}})
+    assert (await ws.receive_json())["success"]
+    light = entry.runtime_data.output(lid)
+    assert light.room == (0.0, 0.5)
+    await hass.config_entries.async_unload(entry.entry_id)

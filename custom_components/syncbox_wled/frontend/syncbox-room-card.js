@@ -10,6 +10,7 @@
 const CEILING = 0.85;
 const SNAP = 0.05;
 const WALL_SNAP = 0.15;
+const OUT = 2.5;  // metres of "outside the room" shown around the plan when enabled
 const PALETTE = ["#4f8cff", "#ff9f43", "#2ecc71", "#e056fd", "#ff6b6b", "#1dd1a1", "#feca57", "#54a0ff"];
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -121,9 +122,11 @@ class SyncBoxRoomCard extends HTMLElement {
       }
       if (!this._room.units) this._room.units = ((this._hass.config || {}).unit_system || {}).length === "mi" ? "imperial" : "metric";
       this._outputs = res.outputs;
+      this._cands = res.candidates || { wled: [], lights: [] };
       this._colour = Object.fromEntries(res.outputs.map((o, i) => [o.id, PALETTE[i % PALETTE.length]]));
       this._sel = null;
       this._dirty = false;
+      this._outside = this._anyOutside();
       this._test = false;
       this._live = null;
       this._build();
@@ -148,6 +151,11 @@ class SyncBoxRoomCard extends HTMLElement {
   _d(m) { return +(m * (this._imp ? 3.28084 : 1)).toFixed(2); }      // metres -> display
   _m(v) { return (+v) / (this._imp ? 3.28084 : 1); }                  // display -> metres
   get _step() { return this._imp ? 0.1 : 0.05; }
+  get _b() { return this._outside ? OUT : 0; }   // how far outside the room things may go
+  _anyOutside() {
+    const r = this._room, out = p => p.x < -1e-6 || p.y < -1e-6 || p.x > r.width + 1e-6 || p.y > r.depth + 1e-6;
+    return r.objects.some(o => o.kind === "path" ? o.points.some(out) : out(o));
+  }
 
   /* ------------------------------------------------------------------ data helpers */
   _out(id) { return this._outputs.find(o => o.id === id); }
@@ -195,6 +203,7 @@ class SyncBoxRoomCard extends HTMLElement {
         <label>Height <input id="h" type="number" step="0.1" value="${this._d(r.height)}"> ${this._u}</label>
         <span class="units"><button id="um" class="${this._imp ? "" : "on"}">m</button><button id="uf" class="${this._imp ? "on" : ""}">ft</button></span>
         <label class="chk"><input id="test" type="checkbox"> Test pattern</label>
+        <label class="chk"><input id="outside" type="checkbox" ${this._outside ? "checked" : ""}> Area outside the room</label>
         <span class="status" id="status"></span>
         <button id="save" disabled>Save</button>
       </div>
@@ -216,6 +225,10 @@ class SyncBoxRoomCard extends HTMLElement {
         }
       });
     $("test").addEventListener("change", e => { this._test = e.target.checked; this._loop(); });
+    $("outside").addEventListener("change", e => {
+      if (!e.target.checked && this._anyOutside()) { e.target.checked = true; return; }  // can't hide placed things
+      this._outside = e.target.checked; this._drawPlan();
+    });
     $("save").addEventListener("click", () => this._save());
     const setUnits = u => { if ((this._room.units || "metric") !== u) { this._room.units = u; this._dirty = true; this._build(); this._changed(true); } };
     $("um").addEventListener("click", () => setUnits("metric"));
@@ -245,10 +258,12 @@ class SyncBoxRoomCard extends HTMLElement {
 
   /* ------------------------------------------------------------------ plan (SVG) */
   _drawPlan() {
-    const svg = this.shadowRoot.getElementById("plan"), r = this._room, pad = 0.6;
+    const svg = this.shadowRoot.getElementById("plan"), r = this._room, pad = 0.6 + this._b;
     svg.setAttribute("viewBox", `${-pad} ${-pad} ${r.width + 2 * pad} ${r.depth + 2 * pad}`);
     const tv = tvOf(r), tvSel = this._sel && this._sel.tv;
-    let g = `<rect class="room" x="0" y="0" width="${r.width}" height="${r.depth}"/>`;
+    let g = this._outside ? `<rect class="outside" x="${-OUT}" y="${-OUT}" width="${r.width + 2 * OUT}" height="${r.depth + 2 * OUT}" rx="0.1"/>
+      <text class="walltxt" x="${-OUT + 0.15}" y="${-OUT + 0.3}" text-anchor="start">outside the room</text>` : "";
+    g += `<rect class="room" x="0" y="0" width="${r.width}" height="${r.depth}"/>`;
     const gs = this._imp ? 0.6096 : 1;  // grid: 2 ft or 1 m
     for (let x = gs; x < r.width - 1e-6; x += gs) g += `<line class="grid" x1="${x}" y1="0" x2="${x}" y2="${r.depth}"/>`;
     for (let y = gs; y < r.depth - 1e-6; y += gs) g += `<line class="grid" x1="0" y1="${y}" x2="${r.width}" y2="${y}"/>`;
@@ -309,9 +324,11 @@ class SyncBoxRoomCard extends HTMLElement {
     const r = this._room;
     const move = ev => {
       const p = this._svgPoint(ev);
-      let x = clamp(p.x, 0, r.width), y = clamp(p.y, 0, r.depth);
-      if (x < WALL_SNAP) x = 0; if (r.width - x < WALL_SNAP) x = r.width;
-      if (y < WALL_SNAP) y = 0; if (r.depth - y < WALL_SNAP) y = r.depth;
+      const B = this._b;
+      let x = clamp(p.x, -B, r.width + B), y = clamp(p.y, -B, r.depth + B);
+      // snap onto a wall when close to it (from either side)
+      if (Math.abs(x) < WALL_SNAP) x = 0; if (Math.abs(r.width - x) < WALL_SNAP) x = r.width;
+      if (Math.abs(y) < WALL_SNAP) y = 0; if (Math.abs(r.depth - y) < WALL_SNAP) y = r.depth;
       target.x = +round(x).toFixed(2); target.y = +round(y).toFixed(2);
       this._dirty = true;
       this._drawPlan(); this._drawScreen();
@@ -360,7 +377,8 @@ class SyncBoxRoomCard extends HTMLElement {
     const move = ev => {
       const q = this._svgPoint(ev);
       let dx = round(q.x - start.x), dy = round(q.y - start.y);
-      dx = clamp(dx, -minX, r.width - maxX); dy = clamp(dy, -minY, r.depth - maxY);
+      const B = this._b;
+      dx = clamp(dx, -B - minX, r.width + B - maxX); dy = clamp(dy, -B - minY, r.depth + B - maxY);
       // snap the shape's edges onto the walls when close
       if (Math.abs(minX + dx) < WALL_SNAP) dx = -minX; if (Math.abs(r.width - (maxX + dx)) < WALL_SNAP) dx = r.width - maxX;
       if (Math.abs(minY + dy) < WALL_SNAP) dy = -minY; if (Math.abs(r.depth - (maxY + dy)) < WALL_SNAP) dy = r.depth - maxY;
@@ -511,14 +529,16 @@ class SyncBoxRoomCard extends HTMLElement {
     }));
     el.querySelectorAll(".presets button").forEach(b => b.addEventListener("click", () => setZ(b.dataset.z)));
     el.querySelectorAll("input.xy").forEach(i => i.addEventListener("change", e => {
-      o[e.target.dataset.k] = clamp(this._m(e.target.value), 0, e.target.dataset.k === "x" ? r.width : r.depth); this._changed(true);
+      const B = this._b;
+      o[e.target.dataset.k] = clamp(this._m(e.target.value), -B, (e.target.dataset.k === "x" ? r.width : r.depth) + B); this._changed(true);
     }));
     el.querySelectorAll("table.pts tr[data-pt]").forEach(tr => {
       const pi = +tr.dataset.pt;
       tr.addEventListener("focusin", () => { if (this._sel.pt !== pi) { this._sel.pt = pi; this._drawPlan(); this._drawScreen(); } });
       tr.querySelectorAll("input").forEach(i => i.addEventListener("change", e => {
         const k = e.target.dataset.k, lim = { x: r.width, y: r.depth, z: r.height, led: 99999 }[k];
-        o.points[pi][k] = k === "led" ? Math.max(0, parseInt(e.target.value) || 0) : clamp(this._m(e.target.value), 0, lim);
+        const B = k === "z" ? 0 : this._b;
+        o.points[pi][k] = k === "led" ? Math.max(0, parseInt(e.target.value) || 0) : clamp(this._m(e.target.value), -B, lim + B);
         this._changed(true);
       }));
     });
@@ -558,15 +578,23 @@ class SyncBoxRoomCard extends HTMLElement {
   }
 
   _drawPalette() {
-    const el = this.shadowRoot.getElementById("palette"), list = this._unplaced();
+    const el = this.shadowRoot.getElementById("palette"), list = this._unplaced(), C = this._cands || { wled: [], lights: [] };
+    const addNew = `<div class="lbl" style="margin-top:12px">Add a light to the sync</div>
+      <div class="addrow"><select id="newlight"><option value="">Choose a WLED or colour bulb…</option>
+        ${C.wled.length ? `<optgroup label="WLED controllers">${C.wled.map(w => `<option value="wled|${w.host}">${w.title} (${w.host})</option>`).join("")}</optgroup>` : ""}
+        ${C.lights.length ? `<optgroup label="Colour lights">${C.lights.map(l => `<option value="light|${l.entity_id}">${l.name}</option>`).join("")}</optgroup>` : ""}
+      </select><button id="addlight">Add</button></div>
+      <div class="muted" id="addmsg">${this._addNote || "It's added as an output of the sync box, then placed on the plan. It can sit outside the room too."}</div>`;
     if (!this._outputs.length) {
-      el.innerHTML = `<div class="muted">No outputs yet. Add WLED, Hue or colour lights on the Sync Box integration page.</div>`;
+      el.innerHTML = `<div class="muted">No outputs yet.</div>` + addNew;
+      this._wireAdd(el);
       return;
     }
     el.innerHTML = `<div class="lbl">Add to room</div>` + (list.length ? list.map((it, i) =>
       `<button class="place" data-i="${i}"><span class="dot" style="background:${this._colour[it.out.id]}"></span>
        ${it.more ? "Another strip run: " : ""}${it.name}<span class="t">${it.out.type}</span></button>`).join("")
-      : `<div class="muted">Everything is placed.</div>`);
+      : `<div class="muted">Everything is placed.</div>`) + addNew;
+    this._wireAdd(el);
     el.querySelectorAll(".place").forEach(b => b.addEventListener("click", () => {
       const it = list[+b.dataset.i], s = JSON.parse(JSON.stringify(it.s));
       const obj = { id: uid(), output: it.out.id, kind: s.kind };
@@ -577,6 +605,45 @@ class SyncBoxRoomCard extends HTMLElement {
       this._sel = { obj: this._room.objects.length - 1, pt: null };
       this._changed(true);
     }));
+  }
+
+  _wireAdd(el) {
+    const btn = el.querySelector("#addlight"), sel = el.querySelector("#newlight"), msg = el.querySelector("#addmsg");
+    btn.addEventListener("click", async () => {
+      if (!sel.value) return;
+      const [kind, id] = sel.value.split("|");
+      btn.disabled = true; msg.textContent = "Adding…";
+      try {
+        const res = await this._hass.callWS({ type: "syncbox_wled/room/add_output", entry_id: this._entryId, kind,
+          ...(kind === "wled" ? { host: id } : { entity_id: [id] }) });
+        // the sync box reloads with the new output; wait for it, keeping any unsaved edits on the plan
+        let fresh = null;
+        for (let i = 0; i < 20 && !fresh; i++) {
+          await new Promise(r => setTimeout(r, 500));
+          try {
+            const g = await this._hass.callWS({ type: "syncbox_wled/room/get", entry_id: this._entryId });
+            if (g.outputs.some(o => o.id === res.output)) fresh = g;
+          } catch (e) { /* reloading */ }
+        }
+        if (!fresh) throw new Error("the sync box didn't come back with the new light");
+        this._outputs = fresh.outputs; this._cands = fresh.candidates;
+        this._outputs.forEach((o, i) => { if (!this._colour[o.id]) this._colour[o.id] = PALETTE[i % PALETTE.length]; });
+        this._unsubscribe(); this._subscribe();
+        // place it straight away, just outside the TV wall's far corner if it came from elsewhere
+        const out = this._out(res.output), s = JSON.parse(JSON.stringify(out.suggest[0]));
+        const obj = { id: uid(), output: out.id, kind: s.kind };
+        if (s.kind === "path") Object.assign(obj, { closed: false, close_led: null,
+          points: s.points.map(p => ({ x: +(+p.x).toFixed(2), y: +(+p.y).toFixed(2), z: +(+p.z).toFixed(2), led: p.led })) });
+        else Object.assign(obj, { channel: null, x: +(+s.x).toFixed(2), y: +(+s.y).toFixed(2), z: +(+s.z).toFixed(2) });
+        this._room.objects.push(obj);
+        this._sel = { obj: this._room.objects.length - 1, pt: null };
+        this._addNote = `Added ${res.title}. Drag it into place, then Save.`;
+        this._changed(true);
+      } catch (e) {
+        msg.textContent = `Couldn't add it: ${e.message || e}`;
+        btn.disabled = false;
+      }
+    });
   }
 }
 
@@ -636,6 +703,9 @@ const CSS = `
   table.pts th { font-weight: 400; color: var(--secondary-text-color); text-align: left; }
   table.pts input { width: 46px; padding: 2px 3px; } table.pts tr.cur { background: var(--secondary-background-color); }
   .icon { padding: 1px 6px; }
+  .outside { fill: none; stroke: var(--divider-color); stroke-width: .02; stroke-dasharray: .1 .08; }
+  .addrow { display: flex; gap: 6px; } .addrow select { flex: 1; min-width: 0; font: inherit; color: var(--primary-text-color);
+    background: var(--secondary-background-color); border: 1px solid var(--divider-color); border-radius: 8px; padding: 4px; }
   .place { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; margin-bottom: 4px; }
   .place .t { margin-left: auto; font-size: .75em; color: var(--secondary-text-color); text-transform: uppercase; }
 `;

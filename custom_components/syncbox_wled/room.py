@@ -10,12 +10,17 @@ import voluptuous as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import ConfigEntryState
+from types import MappingProxyType
+
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
-from .const import CONF_ENTITIES, CONF_LED_COUNT, CONF_MODE, DOMAIN, SUB_HUE, SUB_LIGHT, SUB_WLED
+from .const import (
+    CONF_ENTITIES, CONF_HOST, CONF_LED_COUNT, CONF_MODE, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS,
+    CONF_TRANSITION, DOMAIN, SUB_HUE, SUB_LIGHT, SUB_WLED,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,6 +70,7 @@ async def async_setup_room_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get)
     websocket_api.async_register_command(hass, ws_save)
     websocket_api.async_register_command(hass, ws_live)
+    websocket_api.async_register_command(hass, ws_add_output)
 
 
 def _entry(hass: HomeAssistant, entry_id: str | None):  # noqa: ANN202
@@ -116,7 +122,64 @@ async def ws_get(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: A
         return
     room = await async_load_room(hass, entry.entry_id)
     connection.send_result(msg["id"], {"entry_id": entry.entry_id, "title": entry.title, "room": room,
-                                       "outputs": await _describe_outputs(hass, entry, room)})
+                                       "outputs": await _describe_outputs(hass, entry, room),
+                                       "candidates": _candidates(hass, entry)})
+
+
+COLOUR_MODES = {"hs", "xy", "rgb", "rgbw", "rgbww"}
+
+
+def _candidates(hass: HomeAssistant, entry) -> dict:  # noqa: ANN001
+    """WLED controllers and colour lights that could be added as outputs."""
+    used_hosts = {s.data.get(CONF_HOST) for s in entry.subentries.values() if s.subentry_type == SUB_WLED}
+    used_lights = {e for s in entry.subentries.values() if s.subentry_type == SUB_LIGHT for e in s.data.get(CONF_ENTITIES, [])}
+    wled = [{"host": e.data["host"], "title": e.title} for e in hass.config_entries.async_entries("wled")
+            if e.data.get("host") and e.data["host"] not in used_hosts]
+    lights = []
+    for st in hass.states.async_all("light"):
+        modes = set(st.attributes.get("supported_color_modes") or [])
+        if modes & COLOUR_MODES and st.entity_id not in used_lights:
+            lights.append({"entity_id": st.entity_id, "name": st.name})
+    lights.sort(key=lambda x: x["name"].lower())
+    return {"wled": wled, "lights": lights}
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/room/add_output", vol.Optional("entry_id"): str,
+    vol.Required("kind"): vol.In([SUB_WLED, SUB_LIGHT]),
+    vol.Optional("host"): str, vol.Optional("entity_id"): [str],
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_add_output(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
+    """Create a WLED or colour-light output from the card (same as Add output on the integration page)."""
+    from .config_flow import _wled_info
+
+    entry = _entry(hass, msg.get("entry_id"))
+    if entry is None:
+        connection.send_error(msg["id"], "not_found", "No loaded Sync Box entry")
+        return
+    if msg["kind"] == SUB_WLED:
+        host = (msg.get("host") or "").strip()
+        info = await _wled_info(hass, host) if host else None
+        if not info:
+            connection.send_error(msg["id"], "cannot_connect", f"No WLED answering at {host}")
+            return
+        n = int(info.get("leds", {}).get("count", 0))
+        sub = ConfigSubentry(data=MappingProxyType({CONF_HOST: host, CONF_LED_COUNT: n, CONF_MODE: "segments",
+                                                    CONF_SEGMENTS: f"0-{max(0, n - 1)} all"}),
+                             subentry_type=SUB_WLED, title=info.get("name", host), unique_id=None)
+    else:
+        ids = [e for e in msg.get("entity_id") or [] if hass.states.get(e)]
+        if not ids:
+            connection.send_error(msg["id"], "invalid", "Pick at least one light")
+            return
+        title = ", ".join(hass.states.get(e).name for e in ids)
+        sub = ConfigSubentry(data=MappingProxyType({CONF_ENTITIES: ids, CONF_REGION: "all", CONF_RATE: 2.0,
+                                                    CONF_TRANSITION: 0.5, CONF_RESTORE: True}),
+                             subentry_type=SUB_LIGHT, title=title, unique_id=None)
+    hass.config_entries.async_add_subentry(entry, sub)  # the entry reloads with the new output
+    connection.send_result(msg["id"], {"output": sub.subentry_id, "title": sub.title})
 
 
 _POINT = vol.Schema({vol.Required("x"): vol.Coerce(float), vol.Required("y"): vol.Coerce(float),
