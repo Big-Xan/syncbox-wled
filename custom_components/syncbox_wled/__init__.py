@@ -11,7 +11,7 @@ from types import MappingProxyType
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
@@ -26,9 +26,11 @@ from .hue_output import HueOutput
 from .layout import LoopLayout, Mapper
 from .outputs import LightOutput, WledOutput
 from .regions import SegmentMapper, parse_segments
+from .room import apply_room, async_load_room, async_setup_room_api
 
 _LOGGER = logging.getLogger(__name__)
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = [Platform.SWITCH, Platform.NUMBER, Platform.SENSOR, Platform.BINARY_SENSOR]
 WLED_KEYS = (CONF_HOST, CONF_LED_COUNT, CONF_START_CORNER, CONF_DIRECTION, CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3,
              CONF_SIDE_4, CONF_OFFSET)
@@ -74,6 +76,11 @@ def build_output(hass: HomeAssistant, sub: ConfigSubentry):  # noqa: ANN201
     return None
 
 
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    await async_setup_room_api(hass)
+    return True
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """v1 (one WLED + optional Hue in data/options) -> v2 (sync box entry + output sub-entries)."""
     if entry.version == 1:
@@ -102,6 +109,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SyncBoxConfigEntry) -> b
                 engine.outputs.append(out)
         except Exception:  # noqa: BLE001 - a broken output must not take the box down
             _LOGGER.exception("Could not set up output %s", sub.title)
+    engine.room = await async_load_room(hass, entry.entry_id)
+    apply_room(engine, engine.room)
     await engine.start()
     entry.runtime_data = engine
     entry.async_on_unload(entry.add_update_listener(_reload))

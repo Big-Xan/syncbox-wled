@@ -58,3 +58,23 @@ def test_regions_and_segments():
     reds = [out[i * 3] for i in range(10)]
     assert reds[0] == 0 and reds[5] == 200 and reds[0:6] == sorted(reds[0:6])
     assert reds[6] == reds[9] == 100  # centre = columns 2-3 -> (80+120)/2
+
+
+def test_room_mapping_matches_ceiling_layout():
+    from syncbox_wled.layout import LoopLayout, Mapper
+    from syncbox_wled.roommap import RoomRenderer, loop_points, path_leds, sample, to_uv
+    room = {"width": 5, "depth": 4, "height": 2.5}
+    assert to_uv({"x": 5, "y": 0, "z": 2.5}, room) == (1.0, 0.0)     # front-right ceiling -> top right
+    assert to_uv({"x": 0, "y": 4, "z": 2.5}, room) == (0.0, 1.0)     # back-left ceiling -> bottom left
+    assert to_uv({"x": 0, "y": 2, "z": 0}, room) == (0.0, 1.0)       # floor lamp on the left -> bottom left
+    assert to_uv({"x": 2.5, "y": 1, "z": 1.25}, room) == (0.5, 0.5)
+    zones = [(c * 50.0, r * 80.0, 0.0) for r in range(4) for c in range(6)]
+    assert sample(zones, 6, 4, 0.0, 0.0) == zones[0] and sample(zones, 6, 4, 1.0, 1.0) == zones[23]
+    # seeding the room from the hand-tuned loop gives (nearly) the same strip as the loop mapper
+    lay = LoopLayout()
+    leds = path_leds(loop_points(lay, room), room)
+    assert leds[0][0] == 0 and leds[-1][0] == 276
+    a = Mapper(lay, 300).render(zones, 6, 4)
+    b = RoomRenderer(leds, 300).render(zones, 6, 4)
+    for i in (0, 47, 94, 116, 138, 185, 233, 255):
+        assert max(abs(a[i * 3 + k] - b[i * 3 + k]) for k in range(3)) <= 40, i

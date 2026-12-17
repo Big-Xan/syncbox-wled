@@ -8,6 +8,21 @@ HDMI sync box (e.g. the FancyLEDs "HDMI 2.1 Fancy Sync Box") onto any WLED strip
 
 **Status:** ⚠️ experimental — tested on one box and one setup so far. Expect rough edges; reports with packet captures welcome.
 
+## Room layout card (v0.4+)
+
+Instead of describing outputs in screen terms, place them in the room. The integration ships a dashboard card (no separate install):
+
+```yaml
+type: custom:syncbox-room-card
+```
+
+* Top-down plan with the TV on the front wall. Set the room's width, depth and height.
+* **Add to room** places each output: WLED strips as a path of corners with LED numbers at each corner (a loop setup is pre-filled), Hue lamps at their Hue-app positions, colour lights in the middle.
+* Drag lamps and corners; set heights in the side panel (Floor / Table / Shelf / Ceiling presets).
+* Each light follows the part of the screen in its direction: left/right picks the column, height picks the row, and on the ceiling front-to-back runs top-to-bottom of the screen.
+* Colours are live while the box streams; **Test pattern** previews the mapping without a film. The mini screen shows where the selected light samples.
+* **Save** applies it immediately. Outputs not placed in the room keep their configured mapping.
+
 ## Outputs (v0.3+)
 
 The integration entry is the sync box itself. Everything it drives is an **output**, added from the integration's page with **Add WLED output**, **Add Hue entertainment area** or **Add colour lights**. Each output has its own on/off switch and brightness; the box's *Screen sync* switch, brightness, smoothing and snap apply to all of them.

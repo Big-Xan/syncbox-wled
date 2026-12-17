@@ -11,6 +11,7 @@ from .hue_stream import HueStream, HueStreamError
 from .outputs import OutputBase
 from .protocol import RGB
 from .regions import average, region_cells
+from .roommap import sample
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ class HueOutput(OutputBase):
         self.config_id = config_id
         self._stream: HueStream | None = None
         self._channels: dict[int, tuple[float, float]] = {}  # id -> (x, z)
+        self.channel_info: list[dict] = []  # for the room card: id, name, Hue position
         self._connecting = False
         self._last_send = 0.0
         self._last_data = 0.0
@@ -101,7 +103,9 @@ class HueOutput(OutputBase):
         self._last_send = now
         frame: dict[int, RGB] = {}
         for ch, (x, z) in self._channels.items():
-            if ch in self.overrides:
+            if self.room and ch in self.room:
+                v = sample(zones, cols, rows, *self.room[ch])
+            elif ch in self.overrides:
                 v = average(zones, region_cells(self.overrides[ch], cols, rows))
             else:
                 r, c = channel_zone(x, z, cols, rows)
@@ -114,3 +118,25 @@ class HueOutput(OutputBase):
             self._stream.close()
             self._stream = None
             self._retry_after = now + 5
+
+    async def fetch_channels(self) -> list[dict]:
+        """Channels with lamp names and Hue positions (-1..1), for placing them in the room."""
+        try:
+            cfg = (await self._api("GET"))["data"][0]
+            names: dict[str, str] = {}
+            hdr = {"hue-application-key": self._app_key}
+            async with self._session.get(f"https://{self.host}/clip/v2/resource/device", ssl=False, headers=hdr,
+                                         timeout=aiohttp.ClientTimeout(total=5)) as r:
+                devices = (await r.json(content_type=None))["data"]
+            for dev in devices:
+                for svc in dev.get("services", []):
+                    if svc["rtype"] == "entertainment":
+                        names[svc["rid"]] = dev["metadata"]["name"]
+            self.channel_info = [{
+                "channel": c["channel_id"],
+                "name": ", ".join(names.get(m["service"]["rid"], "?") for m in c.get("members", [])) or f"Channel {c['channel_id']}",
+                "position": c["position"],
+            } for c in cfg["channels"]]
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError) as err:
+            _LOGGER.debug("Hue channel lookup failed: %s", err)
+        return self.channel_info

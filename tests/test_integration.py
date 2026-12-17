@@ -152,3 +152,49 @@ async def test_stream_segments_and_lights(hass):
     await hass.async_block_till_done()
     tx.close()
     wled.close()
+
+
+async def test_room_api(hass, hass_ws_client):
+    wled = {"data": {"host": "127.0.0.1", "led_count": 300, "mode": "loop", **LAYOUT},
+            "subentry_type": "wled", "title": "Tray", "unique_id": None}
+    lamp = {"data": {"entity_id": ["light.lamp"], "region": "all", "rate": 2, "transition": 0, "restore": False},
+            "subentry_type": "light", "title": "Lamp", "unique_id": None}
+    entry = MockConfigEntry(domain=DOMAIN, version=2, unique_id=DOMAIN, data={}, subentries_data=[wled, lamp])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client(hass)
+
+    await ws.send_json({"id": 1, "type": "syncbox_wled/room/get"})
+    r = await ws.receive_json()
+    assert r["success"] and r["result"]["room"]["objects"] == []
+    outs = {o["type"]: o for o in r["result"]["outputs"]}
+    path = outs["wled"]["suggest"][0]
+    assert path["points"][0]["led"] == 0 and path["points"][-1]["led"] == 276
+
+    room = dict(r["result"]["room"])
+    room["objects"] = [
+        {"id": "a", "output": outs["wled"]["id"], "kind": "path", "points": path["points"]},
+        {"id": "b", "output": outs["light"]["id"], "kind": "point", "channel": None, "x": 0, "y": 2, "z": 0},
+    ]
+    await ws.send_json({"id": 2, "type": "syncbox_wled/room/save", "room": room})
+    assert (await ws.receive_json())["success"]
+    engine = entry.runtime_data
+    by_type = {type(o).__name__: o for o in engine.outputs}
+    assert by_type["WledOutput"].room is not None and len(by_type["WledOutput"].room.leds) == 277
+    assert by_type["LightOutput"].room == (0.0, 1.0)
+
+    await ws.send_json({"id": 3, "type": "syncbox_wled/room/save",
+                        "room": {**room, "objects": [{"id": "c", "output": "x", "kind": "path", "points": []}]}})
+    assert not (await ws.receive_json())["success"]
+
+    await ws.send_json({"id": 4, "type": "syncbox_wled/room/live"})
+    assert (await ws.receive_json())["success"]
+    ev = await ws.receive_json()
+    assert ev["type"] == "event" and ev["event"]["streaming"] is False
+
+    # placements survive a reload
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert any(type(o).__name__ == "LightOutput" and o.room == (0.0, 1.0) for o in entry.runtime_data.outputs)
+    await hass.config_entries.async_unload(entry.entry_id)

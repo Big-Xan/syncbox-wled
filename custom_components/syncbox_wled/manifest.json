@@ -1,13 +1,22 @@
 {
   "domain": "syncbox_wled",
-  "name": "Sync Box → WLED",
-  "after_dependencies": ["wled"],
-  "codeowners": ["@jkomaha"],
+  "name": "Sync Box \u2192 WLED",
+  "after_dependencies": [
+    "wled",
+    "frontend"
+  ],
+  "codeowners": [
+    "@jkomaha"
+  ],
   "config_flow": true,
   "documentation": "https://github.com/jkomaha/syncbox-wled",
   "integration_type": "device",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/jkomaha/syncbox-wled/issues",
   "requirements": [],
-  "version": "0.3.0"
+  "version": "0.4.0",
+  "dependencies": [
+    "http",
+    "websocket_api"
+  ]
 }

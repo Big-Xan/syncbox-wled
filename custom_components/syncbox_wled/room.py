@@ -1,0 +1,183 @@
+"""Room placements: storage, applying them to outputs, and the websocket API used by the room card."""
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
+
+from .const import CONF_ENTITIES, CONF_LED_COUNT, CONF_MODE, DOMAIN, SUB_HUE, SUB_LIGHT, SUB_WLED
+
+_LOGGER = logging.getLogger(__name__)
+
+CARD_URL = f"/{DOMAIN}/syncbox-room-card.js"
+DEFAULT_ROOM = {"width": 5.0, "depth": 4.0, "height": 2.5, "objects": []}
+LIVE_INTERVAL = 0.1  # s between live colour pushes to the card
+
+
+def _store(hass: HomeAssistant, entry_id: str) -> Store:
+    return Store(hass, 1, f"{DOMAIN}.room.{entry_id}")
+
+
+async def async_load_room(hass: HomeAssistant, entry_id: str) -> dict:
+    return await _store(hass, entry_id).async_load() or dict(DEFAULT_ROOM)
+
+
+def apply_room(engine, room: dict) -> None:  # noqa: ANN001
+    """Point every output at its room placement (or back at its configured mapping)."""
+    from .hue_output import HueOutput
+    from .outputs import LightOutput, WledOutput
+    from .roommap import RoomRenderer, objects_for, path_leds, to_uv
+
+    for out in engine.outputs:
+        objs = objects_for(room, out.subentry_id)
+        if isinstance(out, WledOutput):
+            leds = [led for o in objs if o.get("kind") == "path" and len(o.get("points", [])) >= 2
+                    for led in path_leds(o["points"], room)]
+            out.room = RoomRenderer(leds, out.led_count) if leds else None
+        elif isinstance(out, HueOutput):
+            uv = {int(o["channel"]): to_uv(o, room) for o in objs if o.get("kind") == "point" and o.get("channel") is not None}
+            out.room = uv or None
+        elif isinstance(out, LightOutput):
+            pts = [o for o in objs if o.get("kind") == "point"]
+            out.room = to_uv(pts[0], room) if pts else None
+
+
+# --------------------------------------------------------------------------- setup (once per HA)
+async def async_setup_room_api(hass: HomeAssistant) -> None:
+    if hass.data.get(f"{DOMAIN}_room_api"):
+        return
+    hass.data[f"{DOMAIN}_room_api"] = True
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(CARD_URL, str(Path(__file__).parent / "frontend" / "syncbox-room-card.js"), False)])
+    if "frontend" in hass.config.components:
+        from homeassistant.components.frontend import add_extra_js_url
+        add_extra_js_url(hass, CARD_URL)
+    websocket_api.async_register_command(hass, ws_get)
+    websocket_api.async_register_command(hass, ws_save)
+    websocket_api.async_register_command(hass, ws_live)
+
+
+def _entry(hass: HomeAssistant, entry_id: str | None):  # noqa: ANN202
+    entries = [e for e in hass.config_entries.async_entries(DOMAIN) if e.state is ConfigEntryState.LOADED]
+    if entry_id:
+        entries = [e for e in entries if e.entry_id == entry_id]
+    return entries[0] if entries else None
+
+
+async def _describe_outputs(hass: HomeAssistant, entry, room: dict) -> list[dict]:  # noqa: ANN001
+    from . import layout_from
+    from .roommap import loop_points
+
+    w, d, h = room["width"], room["depth"], room["height"]
+    outs: list[dict] = []
+    for sid, sub in entry.subentries.items():
+        out = entry.runtime_data.output(sid)
+        if out is None:
+            continue
+        item: dict[str, Any] = {"id": sid, "type": sub.subentry_type, "title": sub.title}
+        if sub.subentry_type == SUB_WLED:
+            n = int(sub.data[CONF_LED_COUNT])
+            item["led_count"] = n
+            if sub.data.get(CONF_MODE, "loop") == "loop":
+                item["suggest"] = [{"kind": "path", "points": loop_points(layout_from(sub.data), room)}]
+            else:
+                item["suggest"] = [{"kind": "path", "points": [{"x": 0.0, "y": 0.0, "z": h, "led": 0},
+                                                               {"x": w, "y": 0.0, "z": h, "led": n - 1}]}]
+        elif sub.subentry_type == SUB_HUE:
+            chans = out.channel_info or await out.fetch_channels()
+            item["channels"] = chans
+            item["suggest"] = [{"kind": "point", "channel": c["channel"],
+                                "x": round((c["position"]["x"] + 1) / 2 * w, 2),
+                                "y": round((1 - c["position"]["y"]) / 2 * d, 2),
+                                "z": round((c["position"]["z"] + 1) / 2 * h, 2)} for c in chans]
+        elif sub.subentry_type == SUB_LIGHT:
+            item["entities"] = list(sub.data.get(CONF_ENTITIES, []))
+            item["suggest"] = [{"kind": "point", "channel": None, "x": w / 2, "y": d / 2, "z": 1.0}]
+        outs.append(item)
+    return outs
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/room/get", vol.Optional("entry_id"): str})
+@websocket_api.async_response
+async def ws_get(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
+    entry = _entry(hass, msg.get("entry_id"))
+    if entry is None:
+        connection.send_error(msg["id"], "not_found", "No loaded Sync Box entry")
+        return
+    room = await async_load_room(hass, entry.entry_id)
+    connection.send_result(msg["id"], {"entry_id": entry.entry_id, "title": entry.title, "room": room,
+                                       "outputs": await _describe_outputs(hass, entry, room)})
+
+
+_POINT = vol.Schema({vol.Required("x"): vol.Coerce(float), vol.Required("y"): vol.Coerce(float),
+                     vol.Required("z"): vol.Coerce(float), vol.Optional("led"): vol.Coerce(int)}, extra=vol.ALLOW_EXTRA)
+_OBJECT = vol.Schema({
+    vol.Required("id"): str, vol.Required("output"): str, vol.Required("kind"): vol.In(["point", "path"]),
+    vol.Optional("channel"): vol.Any(None, vol.Coerce(int)),
+    vol.Optional("x"): vol.Coerce(float), vol.Optional("y"): vol.Coerce(float), vol.Optional("z"): vol.Coerce(float),
+    vol.Optional("points"): [_POINT], vol.Optional("label"): str,
+}, extra=vol.ALLOW_EXTRA)
+_ROOM = vol.Schema({
+    vol.Required("width"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=50)),
+    vol.Required("depth"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=50)),
+    vol.Required("height"): vol.All(vol.Coerce(float), vol.Range(min=1, max=10)),
+    vol.Required("objects"): [_OBJECT],
+}, extra=vol.ALLOW_EXTRA)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/room/save", vol.Optional("entry_id"): str,
+                                  vol.Required("room"): dict})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_save(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
+    entry = _entry(hass, msg.get("entry_id"))
+    if entry is None:
+        connection.send_error(msg["id"], "not_found", "No loaded Sync Box entry")
+        return
+    try:
+        room = _ROOM(msg["room"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    for o in room["objects"]:
+        if o["kind"] == "path" and len(o.get("points", [])) < 2:
+            connection.send_error(msg["id"], "invalid", "a strip needs at least 2 points")
+            return
+    await _store(hass, entry.entry_id).async_save(room)
+    entry.runtime_data.room = room
+    apply_room(entry.runtime_data, room)
+    connection.send_result(msg["id"], {"saved": True})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/room/live", vol.Optional("entry_id"): str})
+@callback
+def ws_live(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
+    """Push the smoothed screen zones ~10x a second while the card is open."""
+    entry = _entry(hass, msg.get("entry_id"))
+    if entry is None:
+        connection.send_error(msg["id"], "not_found", "No loaded Sync Box entry")
+        return
+    engine = entry.runtime_data
+
+    @callback
+    def push(_now) -> None:  # noqa: ANN001
+        f, cur = engine.frame, engine.zones
+        connection.send_message(websocket_api.event_message(msg["id"], {
+            "streaming": engine.streaming,
+            "cols": f.cols if f else 6, "rows": f.rows if f else 4,
+            "zones": [[int(c) for c in z] for z in cur] if (cur and engine.streaming) else None,
+        }))
+
+    connection.subscriptions[msg["id"]] = async_track_time_interval(
+        hass, push, timedelta(seconds=LIVE_INTERVAL))
+    connection.send_result(msg["id"])

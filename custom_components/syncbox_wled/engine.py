@@ -29,6 +29,7 @@ class SyncEngine:
     def __init__(self, on_status: Callable[[], None]) -> None:
         self._on_status = on_status
         self.outputs: list = []  # OutputBase instances, one per sub-entry
+        self.room: dict | None = None  # placements from the room card
         # user settings (restored by the entities)
         self.enabled = True
         self.brightness = DEFAULT_BRIGHTNESS
@@ -45,6 +46,11 @@ class SyncEngine:
 
     def output(self, subentry_id: str):  # noqa: ANN201
         return next((o for o in self.outputs if o.subentry_id == subentry_id), None)
+
+    @property
+    def zones(self) -> list[list[float]] | None:
+        """Smoothed zone colours (what the outputs are showing)."""
+        return self._cur
 
     @property
     def streaming(self) -> bool:
