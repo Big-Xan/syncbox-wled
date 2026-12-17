@@ -80,6 +80,7 @@ class SyncBoxRoomCard extends HTMLElement {
       this._entryId = res.entry_id;
       this._title = this._config.title || "Room layout";
       this._room = res.room;
+      if (!this._room.units) this._room.units = ((this._hass.config || {}).unit_system || {}).length === "mi" ? "imperial" : "metric";
       this._outputs = res.outputs;
       this._colour = Object.fromEntries(res.outputs.map((o, i) => [o.id, PALETTE[i % PALETTE.length]]));
       this._sel = null;
@@ -101,6 +102,13 @@ class SyncBoxRoomCard extends HTMLElement {
     } catch (e) { /* card still works without live colours */ }
   }
   _unsubscribe() { if (this._unsub) { this._unsub(); this._unsub = null; } }
+
+  /* ------------------------------------------------------------------ units (storage is always metres) */
+  get _imp() { return this._room.units === "imperial"; }
+  get _u() { return this._imp ? "ft" : "m"; }
+  _d(m) { return +(m * (this._imp ? 3.28084 : 1)).toFixed(2); }      // metres -> display
+  _m(v) { return (+v) / (this._imp ? 3.28084 : 1); }                  // display -> metres
+  get _step() { return this._imp ? 0.1 : 0.05; }
 
   /* ------------------------------------------------------------------ data helpers */
   _out(id) { return this._outputs.find(o => o.id === id); }
@@ -143,9 +151,10 @@ class SyncBoxRoomCard extends HTMLElement {
     this.shadowRoot.querySelector(".wrap").innerHTML = `
       <div class="head">
         <div class="title">${this._title}</div>
-        <label>Width <input id="w" type="number" step="0.1" min="0.5" value="${r.width}"> m</label>
-        <label>Depth <input id="d" type="number" step="0.1" min="0.5" value="${r.depth}"> m</label>
-        <label>Height <input id="h" type="number" step="0.1" min="1" value="${r.height}"> m</label>
+        <label>Width <input id="w" type="number" step="0.1" value="${this._d(r.width)}"> ${this._u}</label>
+        <label>Depth <input id="d" type="number" step="0.1" value="${this._d(r.depth)}"> ${this._u}</label>
+        <label>Height <input id="h" type="number" step="0.1" value="${this._d(r.height)}"> ${this._u}</label>
+        <span class="units"><button id="um" class="${this._imp ? "" : "on"}">m</button><button id="uf" class="${this._imp ? "on" : ""}">ft</button></span>
         <label class="chk"><input id="test" type="checkbox"> Test pattern</label>
         <span class="status" id="status"></span>
         <button id="save" disabled>Save</button>
@@ -162,11 +171,14 @@ class SyncBoxRoomCard extends HTMLElement {
     const $ = id => this.shadowRoot.getElementById(id);
     for (const [id, key] of [["w", "width"], ["d", "depth"], ["h", "height"]])
       $(id).addEventListener("change", e => {
-        const v = parseFloat(e.target.value);
-        if (v > 0) { this._room[key] = v; this._changed(true); }
+        const v = this._m(parseFloat(e.target.value));
+        if (v >= (key === "height" ? 1 : 0.5)) { this._room[key] = +v.toFixed(3); this._changed(true); }
       });
     $("test").addEventListener("change", e => { this._test = e.target.checked; this._loop(); });
     $("save").addEventListener("click", () => this._save());
+    const setUnits = u => { if ((this._room.units || "metric") !== u) { this._room.units = u; this._dirty = true; this._build(); this._changed(true); } };
+    $("um").addEventListener("click", () => setUnits("metric"));
+    $("uf").addEventListener("click", () => setUnits("imperial"));
     this._drawAll();
   }
 
@@ -196,8 +208,9 @@ class SyncBoxRoomCard extends HTMLElement {
     svg.setAttribute("viewBox", `${-pad} ${-pad} ${r.width + 2 * pad} ${r.depth + 2 * pad}`);
     const tvw = Math.min(r.width * 0.4, 1.6);
     let g = `<rect class="room" x="0" y="0" width="${r.width}" height="${r.depth}"/>`;
-    for (let x = 1; x < r.width; x++) g += `<line class="grid" x1="${x}" y1="0" x2="${x}" y2="${r.depth}"/>`;
-    for (let y = 1; y < r.depth; y++) g += `<line class="grid" x1="0" y1="${y}" x2="${r.width}" y2="${y}"/>`;
+    const gs = this._imp ? 0.6096 : 1;  // grid: 2 ft or 1 m
+    for (let x = gs; x < r.width - 1e-6; x += gs) g += `<line class="grid" x1="${x}" y1="0" x2="${x}" y2="${r.depth}"/>`;
+    for (let y = gs; y < r.depth - 1e-6; y += gs) g += `<line class="grid" x1="0" y1="${y}" x2="${r.width}" y2="${y}"/>`;
     g += `<rect class="tv" x="${(r.width - tvw) / 2}" y="-0.12" width="${tvw}" height="0.12" rx="0.03"/>
           <text class="walltxt" x="${r.width / 2}" y="-0.25">TV · front wall</text>
           <text class="walltxt" x="${r.width / 2}" y="${r.depth + 0.4}">back</text>
@@ -224,7 +237,7 @@ class SyncBoxRoomCard extends HTMLElement {
         g += `<g class="handle point ${sel ? "vsel" : ""}" data-obj="${oi}">
                 <circle class="lamp" data-o="${oi}" cx="${o.x}" cy="${o.y}" r="0.17" stroke="${col}" ${ceil ? 'stroke-dasharray="0.05 0.04"' : ""}/>
                 <text x="${o.x}" y="${o.y + 0.36}" text-anchor="middle">${this._objName(o)}</text>
-                <text class="z" x="${o.x}" y="${o.y + 0.52}" text-anchor="middle">${o.z.toFixed(1)} m</text></g>`;
+                <text class="z" x="${o.x}" y="${o.y + 0.52}" text-anchor="middle">${this._d(o.z).toFixed(1)} ${this._u}</text></g>`;
       }
     });
     svg.innerHTML = g;
@@ -322,22 +335,22 @@ class SyncBoxRoomCard extends HTMLElement {
     if (!this._sel) { el.innerHTML = `<div class="muted">Select a lamp or strip to edit it.</div>`; return; }
     const o = r.objects[this._sel.obj];
     const zInput = (val, attr) => `
-      <div class="zrow"><input type="range" min="0" max="${r.height}" step="0.05" value="${val}" ${attr}>
-      <input type="number" min="0" max="${r.height}" step="0.05" value="${val}" ${attr}> m</div>
+      <div class="zrow"><input type="range" min="0" max="${this._d(r.height)}" step="${this._step}" value="${this._d(val)}" ${attr}>
+      <input type="number" min="0" max="${this._d(r.height)}" step="${this._step}" value="${this._d(val)}" ${attr}> ${this._u}</div>
       <div class="presets" ${attr}>${[["Floor", 0], ["Table", 0.8], ["Shelf", 1.5], ["Ceiling", r.height]]
         .map(([n, z]) => `<button data-z="${z}">${n}</button>`).join("")}</div>`;
     let html = `<div class="ptitle"><span class="dot" style="background:${this._colour[o.output]}"></span>${this._objName(o)}</div>`;
     if (o.kind === "point") {
-      html += `<div class="row">x <input class="xy" data-k="x" type="number" step="0.05" value="${o.x}">
-               y <input class="xy" data-k="y" type="number" step="0.05" value="${o.y}"></div>
+      html += `<div class="row">x <input class="xy" data-k="x" type="number" step="${this._step}" value="${this._d(o.x)}">
+               y <input class="xy" data-k="y" type="number" step="${this._step}" value="${this._d(o.y)}"> ${this._u}</div>
                <div class="lbl">Height</div>${zInput(o.z, 'data-z-target="obj"')}`;
     } else {
-      html += `<table class="pts"><tr><th></th><th>LED</th><th>x</th><th>y</th><th>z</th><th></th></tr>${o.points.map((p, i) => `
+      html += `<table class="pts"><tr><th></th><th>LED</th><th>x</th><th>y</th><th>z (${this._u})</th><th></th></tr>${o.points.map((p, i) => `
         <tr class="${this._sel.pt === i ? "cur" : ""}" data-pt="${i}"><td>${i + 1}</td>
         <td><input data-k="led" type="number" step="1" min="0" value="${p.led}"></td>
-        <td><input data-k="x" type="number" step="0.05" value="${p.x}"></td>
-        <td><input data-k="y" type="number" step="0.05" value="${p.y}"></td>
-        <td><input data-k="z" type="number" step="0.05" value="${p.z}"></td>
+        <td><input data-k="x" type="number" step="${this._step}" value="${this._d(p.x)}"></td>
+        <td><input data-k="y" type="number" step="${this._step}" value="${this._d(p.y)}"></td>
+        <td><input data-k="z" type="number" step="${this._step}" value="${this._d(p.z)}"></td>
         <td><button class="icon" data-act="del" title="Remove corner">✕</button></td></tr>`).join("")}</table>
         <div class="btns"><button data-act="add">+ Corner after ${this._sel.pt !== null ? this._sel.pt + 1 : "last"}</button>
         <button data-act="ceil">All at ceiling</button><button data-act="rev">Reverse LEDs</button></div>`;
@@ -346,24 +359,24 @@ class SyncBoxRoomCard extends HTMLElement {
     el.innerHTML = html;
 
     const setZ = z => {
-      z = clamp(+z, 0, r.height);
+      z = clamp(+z, 0, r.height);  // metres
       if (o.kind === "point") o.z = z; else if (this._sel.pt !== null) o.points[this._sel.pt].z = z;
       this._changed(true);
     };
-    el.querySelectorAll('[data-z-target] input').forEach(i => i.addEventListener("change", e => setZ(e.target.value)));
+    el.querySelectorAll('[data-z-target] input').forEach(i => i.addEventListener("change", e => setZ(this._m(e.target.value))));
     el.querySelectorAll('[data-z-target] input[type=range]').forEach(i => i.addEventListener("input", e => {
-      o.z = +e.target.value; this._dirty = true; this._drawPlan(); this._drawScreen();
+      o.z = this._m(e.target.value); this._dirty = true; this._drawPlan(); this._drawScreen();
     }));
     el.querySelectorAll(".presets button").forEach(b => b.addEventListener("click", () => setZ(b.dataset.z)));
     el.querySelectorAll("input.xy").forEach(i => i.addEventListener("change", e => {
-      o[e.target.dataset.k] = clamp(+e.target.value, 0, e.target.dataset.k === "x" ? r.width : r.depth); this._changed(true);
+      o[e.target.dataset.k] = clamp(this._m(e.target.value), 0, e.target.dataset.k === "x" ? r.width : r.depth); this._changed(true);
     }));
     el.querySelectorAll("table.pts tr[data-pt]").forEach(tr => {
       const pi = +tr.dataset.pt;
       tr.addEventListener("focusin", () => { if (this._sel.pt !== pi) { this._sel.pt = pi; this._drawPlan(); this._drawScreen(); } });
       tr.querySelectorAll("input").forEach(i => i.addEventListener("change", e => {
         const k = e.target.dataset.k, lim = { x: r.width, y: r.depth, z: r.height, led: 99999 }[k];
-        o.points[pi][k] = k === "led" ? Math.max(0, parseInt(e.target.value) || 0) : clamp(+e.target.value, 0, lim);
+        o.points[pi][k] = k === "led" ? Math.max(0, parseInt(e.target.value) || 0) : clamp(this._m(e.target.value), 0, lim);
         this._changed(true);
       }));
     });
@@ -425,6 +438,9 @@ const CSS = `
   #save:not(:disabled) { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
   .danger { color: var(--error-color); }
   .status { color: var(--secondary-text-color); font-size: .9em; }
+  .units { display: inline-flex; } .units button { border-radius: 0; padding: 3px 9px; }
+  .units button:first-child { border-radius: 8px 0 0 8px; } .units button:last-child { border-radius: 0 8px 8px 0; border-left: none; }
+  .units button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
   .chk { display: flex; align-items: center; gap: 4px; }
   .body { display: flex; gap: 16px; flex-wrap: wrap; }
   .planbox { flex: 1 1 420px; min-width: 280px; }
