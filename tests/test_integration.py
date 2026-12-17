@@ -170,11 +170,12 @@ async def test_room_api(hass, hass_ws_client):
     assert r["success"] and r["result"]["room"]["objects"] == []
     outs = {o["type"]: o for o in r["result"]["outputs"]}
     path = outs["wled"]["suggest"][0]
-    assert path["points"][0]["led"] == 0 and path["points"][-1]["led"] == 276
+    assert path["closed"] and len(path["points"]) == 4 and path["close_led"] == 276
 
     room = dict(r["result"]["room"])
     room["objects"] = [
-        {"id": "a", "output": outs["wled"]["id"], "kind": "path", "points": path["points"]},
+        {"id": "a", "output": outs["wled"]["id"], "kind": "path", "points": path["points"],
+         "closed": True, "close_led": 276},
         {"id": "b", "output": outs["light"]["id"], "kind": "point", "channel": None, "x": 0, "y": 2, "z": 0},
     ]
     await ws.send_json({"id": 2, "type": "syncbox_wled/room/save", "room": room})

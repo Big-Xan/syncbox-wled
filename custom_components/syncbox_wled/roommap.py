@@ -8,7 +8,8 @@ Coordinates are metres, viewed from above with the TV on the front wall:
 
 Projection onto the screen (u = 0 left .. 1 right, v = 0 top .. 1 bottom):
 
-    u = x / width
+    u = 0.5 + (x - tv_x) / (2 * max(tv_x, width - tv_x))   left/right relative to the TV
+                                          (tv_x = TV centre along the front wall; = x / width if centred)
     v = 1 - z / height                    for anything on/near the floor or walls
     v = y / depth                         for objects on the ceiling (z >= 85% of height):
                                           front of the ceiling = top of the screen,
@@ -19,8 +20,12 @@ Room JSON (stored per sync box):
     {"width": 5, "depth": 4, "height": 2.5,
      "objects": [
         {"id": "...", "output": "<subentry_id>", "kind": "point", "channel": null, "x":..,"y":..,"z":..},
-        {"id": "...", "output": "<subentry_id>", "kind": "path",
-         "points": [{"x":..,"y":..,"z":..,"led":0}, {...,"led":93}, ...]}]}
+        {"id": "...", "output": "<subentry_id>", "kind": "path", "closed": true, "close_led": 276,
+         "points": [{"x":..,"y":..,"z":..,"led":0}, {...,"led":93}, ...]}],
+     "tv": {"x": 2.5, "width": 1.4}}
+
+A closed path runs back from its last corner to the first; ``close_led`` is the LED
+number where it arrives back at the first corner.
 
 A Hue output has one point per entertainment channel ("channel": <id>); a light
 output one point; a WLED output one or more paths (LEDs between two vertices are
@@ -33,7 +38,9 @@ CEILING_FRACTION = 0.85
 
 def to_uv(p: dict, room: dict) -> tuple[float, float]:
     w, d, h = float(room["width"]), float(room["depth"]), float(room["height"])
-    u = min(1.0, max(0.0, float(p["x"]) / w))
+    tx = min(w, max(0.0, float((room.get("tv") or {}).get("x", w / 2))))
+    half = max(tx, w - tx, 1e-6)
+    u = min(1.0, max(0.0, 0.5 + (float(p["x"]) - tx) / (2 * half)))
     z = float(p.get("z", 0))
     if z >= CEILING_FRACTION * h:
         v = float(p["y"]) / d
@@ -56,8 +63,16 @@ def sample(zones, cols: int, rows: int, u: float, v: float) -> tuple[float, floa
     )  # type: ignore[return-value]
 
 
+def path_points(obj: dict) -> list[dict]:
+    """Corners in travel order; a closed loop gets its first corner repeated at close_led."""
+    pts = list(obj.get("points", []))
+    if obj.get("closed") and len(pts) >= 2 and obj.get("close_led") is not None:
+        pts.append({**pts[0], "led": int(obj["close_led"])})
+    return pts
+
+
 def path_leds(points: list[dict], room: dict) -> list[tuple[int, float, float]]:
-    """(led, u, v) for every LED covered by a path."""
+    """(led, u, v) for every LED covered by a path (pass path_points(obj) for closed loops)."""
     out: dict[int, tuple[float, float]] = {}
     for a, b in zip(points, points[1:]):
         la, lb = int(a["led"]), int(b["led"])
@@ -96,8 +111,14 @@ class RoomRenderer:
         return bytes(out)
 
 
+def loop_object(layout, room: dict) -> dict:  # noqa: ANN001
+    """Seed a closed ceiling loop (4 corners) from a v0.2-style loop layout."""
+    pts = loop_points(layout, room)
+    return {"kind": "path", "closed": True, "close_led": pts[-1]["led"], "points": pts[:-1]}
+
+
 def loop_points(layout, room: dict) -> list[dict]:  # noqa: ANN001
-    """Seed a ceiling path from a v0.2-style loop layout (corners at ceiling height)."""
+    """Ceiling path from a v0.2-style loop layout (5 points, last = first corner)."""
     w, d, h = float(room["width"]), float(room["depth"]), float(room["height"])
     xyz = {"front_right": (w, 0.0), "front_left": (0.0, 0.0), "back_left": (0.0, d), "back_right": (w, d)}
     pts, led = [], layout.offset

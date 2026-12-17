@@ -78,3 +78,19 @@ def test_room_mapping_matches_ceiling_layout():
     b = RoomRenderer(leds, 300).render(zones, 6, 4)
     for i in (0, 47, 94, 116, 138, 185, 233, 255):
         assert max(abs(a[i * 3 + k] - b[i * 3 + k]) for k in range(3)) <= 40, i
+
+
+def test_closed_loop_and_tv_position():
+    from syncbox_wled.layout import LoopLayout
+    from syncbox_wled.roommap import loop_object, path_leds, path_points, to_uv
+    room = {"width": 5, "depth": 4, "height": 2.5}
+    obj = loop_object(LoopLayout(), room)
+    assert obj["closed"] and len(obj["points"]) == 4 and obj["close_led"] == 276
+    leds = path_leds(path_points(obj), room)
+    assert leds[0][0] == 0 and leds[-1][0] == 276 and len(leds) == 277
+    assert leds[-1][1:] == leds[0][1:]  # loop ends back at corner 1
+    # TV moved 1 m left of centre: a lamp right in front of it now samples the middle of the screen
+    room_tv = {**room, "tv": {"x": 1.5, "width": 1.2}}
+    assert to_uv({"x": 1.5, "y": 1, "z": 1.25}, room_tv) == (0.5, 0.5)
+    assert to_uv({"x": 5, "y": 1, "z": 1.25}, room_tv) == (1.0, 0.5)      # far right wall = right edge
+    assert 0.25 < to_uv({"x": 0, "y": 1, "z": 1.25}, room_tv)[0] < 0.3   # left wall is closer to the TV

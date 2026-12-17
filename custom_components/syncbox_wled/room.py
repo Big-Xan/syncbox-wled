@@ -36,13 +36,13 @@ def apply_room(engine, room: dict) -> None:  # noqa: ANN001
     """Point every output at its room placement (or back at its configured mapping)."""
     from .hue_output import HueOutput
     from .outputs import LightOutput, WledOutput
-    from .roommap import RoomRenderer, objects_for, path_leds, to_uv
+    from .roommap import RoomRenderer, objects_for, path_leds, path_points, to_uv
 
     for out in engine.outputs:
         objs = objects_for(room, out.subentry_id)
         if isinstance(out, WledOutput):
             leds = [led for o in objs if o.get("kind") == "path" and len(o.get("points", [])) >= 2
-                    for led in path_leds(o["points"], room)]
+                    for led in path_leds(path_points(o), room)]
             out.room = RoomRenderer(leds, out.led_count) if leds else None
         elif isinstance(out, HueOutput):
             uv = {int(o["channel"]): to_uv(o, room) for o in objs if o.get("kind") == "point" and o.get("channel") is not None}
@@ -76,7 +76,7 @@ def _entry(hass: HomeAssistant, entry_id: str | None):  # noqa: ANN202
 
 async def _describe_outputs(hass: HomeAssistant, entry, room: dict) -> list[dict]:  # noqa: ANN001
     from . import layout_from
-    from .roommap import loop_points
+    from .roommap import loop_object
 
     w, d, h = room["width"], room["depth"], room["height"]
     outs: list[dict] = []
@@ -89,7 +89,7 @@ async def _describe_outputs(hass: HomeAssistant, entry, room: dict) -> list[dict
             n = int(sub.data[CONF_LED_COUNT])
             item["led_count"] = n
             if sub.data.get(CONF_MODE, "loop") == "loop":
-                item["suggest"] = [{"kind": "path", "points": loop_points(layout_from(sub.data), room)}]
+                item["suggest"] = [loop_object(layout_from(sub.data), room)]
             else:
                 item["suggest"] = [{"kind": "path", "points": [{"x": 0.0, "y": 0.0, "z": h, "led": 0},
                                                                {"x": w, "y": 0.0, "z": h, "led": n - 1}]}]
@@ -126,12 +126,15 @@ _OBJECT = vol.Schema({
     vol.Optional("channel"): vol.Any(None, vol.Coerce(int)),
     vol.Optional("x"): vol.Coerce(float), vol.Optional("y"): vol.Coerce(float), vol.Optional("z"): vol.Coerce(float),
     vol.Optional("points"): [_POINT], vol.Optional("label"): str,
+    vol.Optional("closed"): bool, vol.Optional("close_led"): vol.Any(None, vol.Coerce(int)),
 }, extra=vol.ALLOW_EXTRA)
 _ROOM = vol.Schema({
     vol.Required("width"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=50)),
     vol.Required("depth"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=50)),
     vol.Required("height"): vol.All(vol.Coerce(float), vol.Range(min=1, max=10)),
     vol.Required("objects"): [_OBJECT],
+    vol.Optional("tv"): vol.Schema({vol.Required("x"): vol.Coerce(float),
+                                    vol.Required("width"): vol.All(vol.Coerce(float), vol.Range(min=0.1))}),
 }, extra=vol.ALLOW_EXTRA)
 
 
