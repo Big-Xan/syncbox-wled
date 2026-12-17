@@ -10,7 +10,6 @@
 const CEILING = 0.85;
 const SNAP = 0.05;
 const WALL_SNAP = 0.15;
-const OUT = 2.5;  // metres of "outside the room" shown around the plan when enabled
 const PALETTE = ["#4f8cff", "#ff9f43", "#2ecc71", "#e056fd", "#ff6b6b", "#1dd1a1", "#feca57", "#54a0ff"];
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -126,7 +125,6 @@ class SyncBoxRoomCard extends HTMLElement {
       this._colour = Object.fromEntries(res.outputs.map((o, i) => [o.id, PALETTE[i % PALETTE.length]]));
       this._sel = null;
       this._dirty = false;
-      this._outside = this._anyOutside();
       this._test = false;
       this._live = null;
       this._build();
@@ -151,11 +149,7 @@ class SyncBoxRoomCard extends HTMLElement {
   _d(m) { return +(m * (this._imp ? 3.28084 : 1)).toFixed(2); }      // metres -> display
   _m(v) { return (+v) / (this._imp ? 3.28084 : 1); }                  // display -> metres
   get _step() { return this._imp ? 0.1 : 0.05; }
-  get _b() { return this._outside ? OUT : 0; }   // how far outside the room things may go
-  _anyOutside() {
-    const r = this._room, out = p => p.x < -1e-6 || p.y < -1e-6 || p.x > r.width + 1e-6 || p.y > r.depth + 1e-6;
-    return r.objects.some(o => o.kind === "path" ? o.points.some(out) : out(o));
-  }
+  get _b() { return 0; }   // everything stays inside the room
 
   /* ------------------------------------------------------------------ data helpers */
   _out(id) { return this._outputs.find(o => o.id === id); }
@@ -203,7 +197,6 @@ class SyncBoxRoomCard extends HTMLElement {
         <label>Height <input id="h" type="number" step="0.1" value="${this._d(r.height)}"> ${this._u}</label>
         <span class="units"><button id="um" class="${this._imp ? "" : "on"}">m</button><button id="uf" class="${this._imp ? "on" : ""}">ft</button></span>
         <label class="chk"><input id="test" type="checkbox"> Test pattern</label>
-        <label class="chk"><input id="outside" type="checkbox" ${this._outside ? "checked" : ""}> Area outside the room</label>
         <span class="status" id="status"></span>
         <button id="save" disabled>Save</button>
       </div>
@@ -225,10 +218,6 @@ class SyncBoxRoomCard extends HTMLElement {
         }
       });
     $("test").addEventListener("change", e => { this._test = e.target.checked; this._loop(); });
-    $("outside").addEventListener("change", e => {
-      if (!e.target.checked && this._anyOutside()) { e.target.checked = true; return; }  // can't hide placed things
-      this._outside = e.target.checked; this._drawPlan();
-    });
     $("save").addEventListener("click", () => this._save());
     const setUnits = u => { if ((this._room.units || "metric") !== u) { this._room.units = u; this._dirty = true; this._build(); this._changed(true); } };
     $("um").addEventListener("click", () => setUnits("metric"));
@@ -258,12 +247,10 @@ class SyncBoxRoomCard extends HTMLElement {
 
   /* ------------------------------------------------------------------ plan (SVG) */
   _drawPlan() {
-    const svg = this.shadowRoot.getElementById("plan"), r = this._room, pad = 0.6 + this._b;
+    const svg = this.shadowRoot.getElementById("plan"), r = this._room, pad = 0.6;
     svg.setAttribute("viewBox", `${-pad} ${-pad} ${r.width + 2 * pad} ${r.depth + 2 * pad}`);
     const tv = tvOf(r), tvSel = this._sel && this._sel.tv;
-    let g = this._outside ? `<rect class="outside" x="${-OUT}" y="${-OUT}" width="${r.width + 2 * OUT}" height="${r.depth + 2 * OUT}" rx="0.1"/>
-      <text class="walltxt" x="${-OUT + 0.15}" y="${-OUT + 0.3}" text-anchor="start">outside the room</text>` : "";
-    g += `<rect class="room" x="0" y="0" width="${r.width}" height="${r.depth}"/>`;
+    let g = `<rect class="room" x="0" y="0" width="${r.width}" height="${r.depth}"/>`;
     const gs = this._imp ? 0.6096 : 1;  // grid: 2 ft or 1 m
     for (let x = gs; x < r.width - 1e-6; x += gs) g += `<line class="grid" x1="${x}" y1="0" x2="${x}" y2="${r.depth}"/>`;
     for (let y = gs; y < r.depth - 1e-6; y += gs) g += `<line class="grid" x1="0" y1="${y}" x2="${r.width}" y2="${y}"/>`;
@@ -580,11 +567,11 @@ class SyncBoxRoomCard extends HTMLElement {
   _drawPalette() {
     const el = this.shadowRoot.getElementById("palette"), list = this._unplaced(), C = this._cands || { wled: [], lights: [] };
     const addNew = `<div class="lbl" style="margin-top:12px">Add a light to the sync</div>
-      <div class="addrow"><select id="newlight"><option value="">Choose a WLED or colour bulb…</option>
+      <div class="addrow"><select id="newlight"><option value="">Choose a WLED or colour light…</option>
         ${C.wled.length ? `<optgroup label="WLED controllers">${C.wled.map(w => `<option value="wled|${w.host}">${w.title} (${w.host})</option>`).join("")}</optgroup>` : ""}
-        ${C.lights.length ? `<optgroup label="Colour lights">${C.lights.map(l => `<option value="light|${l.entity_id}">${l.name}</option>`).join("")}</optgroup>` : ""}
+        ${C.lights.length ? `<optgroup label="Colour lights">${C.lights.map(l => `<option value="light|${l.entity_id}">${l.name}${l.area ? " · " + l.area : ""}</option>`).join("")}</optgroup>` : ""}
       </select><button id="addlight">Add</button></div>
-      <div class="muted" id="addmsg">${this._addNote || "It's added as an output of the sync box, then placed on the plan. It can sit outside the room too."}</div>`;
+      <div class="muted" id="addmsg">${this._addNote || "It's added as an output of the sync box, then placed on the plan. Any colour light in Home Assistant can be added, from any room."}</div>`;
     if (!this._outputs.length) {
       el.innerHTML = `<div class="muted">No outputs yet.</div>` + addNew;
       this._wireAdd(el);
@@ -629,7 +616,7 @@ class SyncBoxRoomCard extends HTMLElement {
         this._outputs = fresh.outputs; this._cands = fresh.candidates;
         this._outputs.forEach((o, i) => { if (!this._colour[o.id]) this._colour[o.id] = PALETTE[i % PALETTE.length]; });
         this._unsubscribe(); this._subscribe();
-        // place it straight away, just outside the TV wall's far corner if it came from elsewhere
+        // place it on the plan straight away so it can be dragged into position
         const out = this._out(res.output), s = JSON.parse(JSON.stringify(out.suggest[0]));
         const obj = { id: uid(), output: out.id, kind: s.kind };
         if (s.kind === "path") Object.assign(obj, { closed: false, close_led: null,
@@ -703,7 +690,6 @@ const CSS = `
   table.pts th { font-weight: 400; color: var(--secondary-text-color); text-align: left; }
   table.pts input { width: 46px; padding: 2px 3px; } table.pts tr.cur { background: var(--secondary-background-color); }
   .icon { padding: 1px 6px; }
-  .outside { fill: none; stroke: var(--divider-color); stroke-width: .02; stroke-dasharray: .1 .08; }
   .addrow { display: flex; gap: 6px; } .addrow select { flex: 1; min-width: 0; font: inherit; color: var(--primary-text-color);
     background: var(--secondary-background-color); border: 1px solid var(--divider-color); border-radius: 8px; padding: 4px; }
   .place { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; margin-bottom: 4px; }

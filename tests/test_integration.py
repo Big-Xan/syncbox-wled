@@ -212,7 +212,7 @@ async def test_room_add_output(hass, hass_ws_client):
 
     await ws.send_json({"id": 1, "type": "syncbox_wled/room/get"})
     cands = (await ws.receive_json())["result"]["candidates"]
-    assert [l["entity_id"] for l in cands["lights"]] == ["light.porch"]  # colour lights only
+    assert [l["entity_id"] for l in cands["lights"]] == ["light.porch"]  # colour lights only, any area
 
     await ws.send_json({"id": 2, "type": "syncbox_wled/room/add_output", "kind": "light", "entity_id": ["light.porch"]})
     r = await ws.receive_json()
@@ -229,11 +229,11 @@ async def test_room_add_output(hass, hass_ws_client):
     assert sorted(s.subentry_type for s in entry.subentries.values()) == ["light", "wled"]
     assert len(entry.runtime_data.outputs) == 2
 
-    # place the porch light outside the room: allowed, follows the nearest screen edge
+    # place the porch light against the left wall
     lid = next(s for s in entry.subentries.values() if s.subentry_type == "light").subentry_id
     await ws.send_json({"id": 5, "type": "syncbox_wled/room/save", "room": {
         "width": 5, "depth": 4, "height": 2.5,
-        "objects": [{"id": "p", "output": lid, "kind": "point", "channel": None, "x": -1.5, "y": 1, "z": 1.25}]}})
+        "objects": [{"id": "p", "output": lid, "kind": "point", "channel": None, "x": 0, "y": 1, "z": 1.25}]}})
     assert (await ws.receive_json())["success"]
     light = entry.runtime_data.output(lid)
     assert light.room == (0.0, 0.5)

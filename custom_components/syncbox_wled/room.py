@@ -130,17 +130,25 @@ COLOUR_MODES = {"hs", "xy", "rgb", "rgbw", "rgbww"}
 
 
 def _candidates(hass: HomeAssistant, entry) -> dict:  # noqa: ANN001
-    """WLED controllers and colour lights that could be added as outputs."""
+    """Every WLED controller and every colour light in Home Assistant (any area) not already driven by this sync box."""
+    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+
     used_hosts = {s.data.get(CONF_HOST) for s in entry.subentries.values() if s.subentry_type == SUB_WLED}
     used_lights = {e for s in entry.subentries.values() if s.subentry_type == SUB_LIGHT for e in s.data.get(CONF_ENTITIES, [])}
     wled = [{"host": e.data["host"], "title": e.title} for e in hass.config_entries.async_entries("wled")
             if e.data.get("host") and e.data["host"] not in used_hosts]
+    ents, devs, areas = er.async_get(hass), dr.async_get(hass), ar.async_get(hass)
     lights = []
     for st in hass.states.async_all("light"):
         modes = set(st.attributes.get("supported_color_modes") or [])
-        if modes & COLOUR_MODES and st.entity_id not in used_lights:
-            lights.append({"entity_id": st.entity_id, "name": st.name})
-    lights.sort(key=lambda x: x["name"].lower())
+        if st.entity_id in used_lights or not modes & COLOUR_MODES:
+            continue  # colour lights only
+        area_id = None
+        if (ent := ents.async_get(st.entity_id)) is not None:
+            area_id = ent.area_id or (devs.async_get(ent.device_id).area_id if ent.device_id and devs.async_get(ent.device_id) else None)
+        area = areas.async_get_area(area_id).name if area_id and areas.async_get_area(area_id) else ""
+        lights.append({"entity_id": st.entity_id, "name": st.name, "area": area})
+    lights.sort(key=lambda x: (x["area"].lower() or "~", x["name"].lower()))
     return {"wled": wled, "lights": lights}
 
 

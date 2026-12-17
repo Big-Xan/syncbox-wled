@@ -265,7 +265,10 @@ class LightSubentryFlow(_OutputFlow):
         cur = user_input or self._current
         return self.async_show_form(step_id="user", errors=errors, data_schema=vol.Schema({
             vol.Required(CONF_ENTITIES, default=cur.get(CONF_ENTITIES, [])): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain="light", multiple=True)),
+                selector.EntitySelectorConfig(domain="light", multiple=True, include_entities=[
+                    st.entity_id for st in self.hass.states.async_all("light")
+                    if set(st.attributes.get("supported_color_modes") or []) & {"hs", "xy", "rgb", "rgbw", "rgbww"}]
+                    + list(cur.get(CONF_ENTITIES, [])))),
             vol.Required(CONF_REGION, default=cur.get(CONF_REGION, "all")): _region_selector(),
             vol.Required(CONF_RATE, default=cur.get(CONF_RATE, 2)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=0.5, max=10, step=0.5, unit_of_measurement="Hz",

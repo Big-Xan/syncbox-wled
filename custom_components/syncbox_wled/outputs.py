@@ -89,6 +89,11 @@ class LightOutput(OutputBase):
         self._last_sent: tuple[tuple[int, int, int], int] | None = None
         self._scene = "syncbox_restore_" + subentry_id.lower()
 
+    def _has_colour(self, entity_id: str) -> bool:
+        st = self.hass.states.get(entity_id)
+        modes = set(st.attributes.get("supported_color_modes") or []) if st else set()
+        return bool(modes & {"hs", "xy", "rgb", "rgbw", "rgbww"}) or st is None
+
     def _call(self, domain: str, service: str, data: dict) -> None:
         self.hass.async_create_task(self.hass.services.async_call(domain, service, data, blocking=False))
 
@@ -121,8 +126,13 @@ class LightOutput(OutputBase):
                 return
         self._last_send = now
         self._last_sent = (norm, bri)  # type: ignore[assignment]
-        self._call("light", "turn_on", {"entity_id": self.entity_ids, "rgb_color": list(norm),
-                                        "brightness": bri, "transition": self.transition})
+        colour = [e for e in self.entity_ids if self._has_colour(e)]
+        white = [e for e in self.entity_ids if e not in colour]
+        if colour:
+            self._call("light", "turn_on", {"entity_id": colour, "rgb_color": list(norm),
+                                            "brightness": bri, "transition": self.transition})
+        if white:  # lights without colour follow the screen's brightness only
+            self._call("light", "turn_on", {"entity_id": white, "brightness": bri, "transition": self.transition})
 
     async def stop(self) -> None:
         if self._active and self.restore:
