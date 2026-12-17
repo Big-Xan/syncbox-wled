@@ -97,19 +97,34 @@ def test_closed_loop_and_tv_position():
 
 
 def test_tv_on_any_wall():
+    import pytest
     from syncbox_wled.roommap import to_uv
     room = {"width": 5, "depth": 4, "height": 2.5}
     ceil = 2.5
     # TV on the left wall, centred: facing it, the front (plan top) is on your right
     left = {**room, "tv": {"wall": "left", "pos": 2, "width": 1.5}}
-    assert to_uv({"x": 0, "y": 0, "z": ceil}, left) == (1.0, 0.0)     # TV wall, front end -> top right
-    assert to_uv({"x": 5, "y": 4, "z": ceil}, left) == (0.0, 1.0)     # opposite wall, back end -> bottom left
+    assert to_uv({"x": 0, "y": 0, "z": ceil}, left) == pytest.approx((1.0, 0.0))     # TV wall, front end -> top right
+    assert to_uv({"x": 5, "y": 4, "z": ceil}, left) == pytest.approx((0.0, 1.0))     # opposite wall, back end -> bottom left
     # TV on the back wall: mirror image of the front
     back = {**room, "tv": {"wall": "back", "pos": 2.5, "width": 1.5}}
-    assert to_uv({"x": 0, "y": 4, "z": ceil}, back) == (1.0, 0.0)
-    assert to_uv({"x": 5, "y": 0, "z": 1.25}, back) == (0.0, 0.5)
+    assert to_uv({"x": 0, "y": 4, "z": ceil}, back) == pytest.approx((1.0, 0.0))
+    assert to_uv({"x": 5, "y": 0, "z": 1.25}, back) == pytest.approx((0.0, 0.5))
     # right wall
     right = {**room, "tv": {"wall": "right", "pos": 2, "width": 1.5}}
-    assert to_uv({"x": 5, "y": 4, "z": ceil}, right) == (1.0, 0.0)
+    assert to_uv({"x": 5, "y": 4, "z": ceil}, right) == pytest.approx((1.0, 0.0))
     # v0.4.2 format still means "front wall at x"
-    assert to_uv({"x": 1.5, "y": 1, "z": 1.25}, {**room, "tv": {"x": 1.5, "width": 1}}) == (0.5, 0.5)
+    assert to_uv({"x": 1.5, "y": 1, "z": 1.25}, {**room, "tv": {"x": 1.5, "width": 1}}) == pytest.approx((0.5, 0.5))
+
+
+def test_tv_angled_in_corner():
+    import pytest
+    from syncbox_wled.roommap import to_uv
+    room = {"width": 4, "depth": 4, "height": 2.5,
+            "tv": {"x": 0.5, "y": 0.5, "angle": 135 - 90, "width": 1.2}}  # front-left corner, facing diagonally in
+    # straight in front of the TV (along the diagonal) -> centre column; far corner on the ceiling -> bottom
+    assert to_uv({"x": 2, "y": 2, "z": 1.25}, room) == pytest.approx((0.5, 0.5))
+    assert to_uv({"x": 4, "y": 4, "z": 2.5}, room)[1] == pytest.approx(1.0)
+    # the corners either side of the TV mirror each other; facing the TV, front-right is on your right
+    ul = to_uv({"x": 4, "y": 0, "z": 1.25}, room)[0]
+    ur = to_uv({"x": 0, "y": 4, "z": 1.25}, room)[0]
+    assert ul == pytest.approx(1 - ur) and ul > 0.5

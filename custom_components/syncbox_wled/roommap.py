@@ -8,11 +8,11 @@ Coordinates are metres, viewed from above (the plan's top edge is called "front"
 
 Projection onto the screen (u = 0 left .. 1 right, v = 0 top .. 1 bottom):
 
-    The TV can be on any wall ("tv": {"wall", "pos", "width"}); everything is seen by someone facing it:
-    along = left->right along the TV wall, away = distance from it.
-    u = 0.5 + (along - tv_pos) / (2 * max(tv_pos, wall_length - tv_pos))
+    The TV can be anywhere, at any angle ("tv": {"x", "y", "angle", "width"}); everything is seen by
+    someone facing it: along = sideways from the TV centre, away = distance in front of it.
+    u = 0.5 + along / (2 * furthest room corner sideways)
     v = 1 - z / height                    for anything on/near the floor or walls
-    v = away / room_extent                for objects on the ceiling (z >= 85% of height):
+    v = away / furthest corner in front    for objects on the ceiling (z >= 85% of height):
                                           front of the ceiling = top of the screen,
                                           back of the ceiling = bottom.
 
@@ -23,7 +23,7 @@ Room JSON (stored per sync box):
         {"id": "...", "output": "<subentry_id>", "kind": "point", "channel": null, "x":..,"y":..,"z":..},
         {"id": "...", "output": "<subentry_id>", "kind": "path", "closed": true, "close_led": 276,
          "points": [{"x":..,"y":..,"z":..,"led":0}, {...,"led":93}, ...]}],
-     "tv": {"wall": "front", "pos": 2.5, "width": 1.4}}
+     "tv": {"x": 2.5, "y": 0, "angle": 0, "width": 1.4}}
 
 A closed path runs back from its last corner to the first; ``close_led`` is the LED
 number where it arrives back at the first corner.
@@ -37,47 +37,61 @@ from __future__ import annotations
 CEILING_FRACTION = 0.85
 
 
+import math
+
 WALLS = ("front", "right", "back", "left")
 
 
 def tv_of(room: dict) -> dict:
-    """TV as {wall, pos, width}: pos = centre along that wall, measured left->right as seen facing it.
+    """TV as {x, y, angle, width}.
 
-    v0.4.2 stored {"x", "width"} (always on the front wall); that still works.
+    x/y = centre of the screen on the plan; angle = direction the screen faces, in degrees:
+    0 faces from the front (plan top) wall into the room, 90 faces right (TV on the left wall),
+    180 faces the front wall, 270 faces left. A corner TV is e.g. 45.
+    Older layouts stored {"wall", "pos"} (v0.4.4) or {"x"} on the front wall (v0.4.2); both still load.
     """
     w, d = float(room["width"]), float(room["depth"])
     t = room.get("tv") or {}
-    wall = t.get("wall", "front") if t.get("wall") in WALLS else "front"
+    width = float(t.get("width", min(w * 0.4, 1.6)))
+    if "angle" in t and "y" in t:
+        return {"x": float(t["x"]), "y": float(t["y"]), "angle": float(t["angle"]) % 360, "width": width}
+    wall = t.get("wall", "front")
     length = w if wall in ("front", "back") else d
-    pos = t.get("pos", t.get("x", length / 2))
-    return {"wall": wall, "pos": min(length, max(0.0, float(pos))), "width": float(t.get("width", min(length * 0.4, 1.6)))}
+    pos = float(t.get("pos", t.get("x", length / 2)))
+    x, y, ang = {"front": (pos, 0.0, 0.0), "back": (w - pos, d, 180.0),
+                 "left": (0.0, d - pos, 90.0), "right": (w, pos, 270.0)}.get(wall, (pos, 0.0, 0.0))
+    return {"x": x, "y": y, "angle": ang, "width": width}
 
 
-def to_local(p: dict, room: dict) -> tuple[float, float, float, float]:
-    """(along, away, wall_length, room_extent): the point seen by someone facing the TV.
+def _frame(room: dict) -> tuple[float, float, tuple[float, float], tuple[float, float]]:
+    t = tv_of(room)
+    a = math.radians(t["angle"])
+    facing = (math.sin(a), math.cos(a))      # out of the screen, into the room
+    right = (math.cos(a), -math.sin(a))      # viewer's right while facing the TV
+    return t["x"], t["y"], facing, right
 
-    along = left->right along the TV wall, away = distance out from the TV wall.
-    """
+
+def to_local(p: dict, room: dict) -> tuple[float, float]:
+    """(along, away) as seen by someone facing the TV: along = to the right of the TV centre, away = in front of it."""
+    tx, ty, f, r = _frame(room)
+    dx, dy = float(p["x"]) - tx, float(p["y"]) - ty
+    return dx * r[0] + dy * r[1], dx * f[0] + dy * f[1]
+
+
+def _extent(room: dict) -> tuple[float, float]:
+    """(half-width, depth) of the room as seen from the TV: furthest corner sideways and in front."""
     w, d = float(room["width"]), float(room["depth"])
-    x, y = float(p["x"]), float(p["y"])
-    wall = tv_of(room)["wall"]
-    if wall == "front":
-        return x, y, w, d
-    if wall == "back":
-        return w - x, d - y, w, d
-    if wall == "left":
-        return d - y, x, d, w
-    return y, w - x, d, w  # right
+    loc = [to_local({"x": x, "y": y}, room) for x in (0.0, w) for y in (0.0, d)]
+    return max(max(abs(a) for a, _ in loc), 1e-6), max(max(b for _, b in loc), 1e-6)
 
 
 def to_uv(p: dict, room: dict) -> tuple[float, float]:
     h = float(room["height"])
-    along, away, length, extent = to_local(p, room)
-    tx = tv_of(room)["pos"]
-    half = max(tx, length - tx, 1e-6)
-    u = min(1.0, max(0.0, 0.5 + (along - tx) / (2 * half)))
+    along, away = to_local(p, room)
+    half, depth = _extent(room)
+    u = min(1.0, max(0.0, 0.5 + along / (2 * half)))
     z = float(p.get("z", 0))
-    v = away / extent if z >= CEILING_FRACTION * h else 1.0 - z / h
+    v = max(0.0, away) / depth if z >= CEILING_FRACTION * h else 1.0 - z / h
     return u, min(1.0, max(0.0, v))
 
 
