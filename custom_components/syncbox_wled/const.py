@@ -14,6 +14,18 @@ CONF_HUE_HOST = "hue_host"
 CONF_HUE_APP_KEY = "hue_app_key"
 CONF_HUE_CLIENT_KEY = "hue_client_key"
 CONF_HUE_CONFIG = "hue_entertainment_config"
+CONF_HUE_OVERRIDES = "hue_overrides"
+CONF_MODE = "mode"  # wled: "loop" or "segments"
+CONF_SEGMENTS = "segments"
+CONF_ENTITIES = "entity_id"
+CONF_REGION = "region"
+CONF_RATE = "rate"
+CONF_TRANSITION = "transition"
+CONF_RESTORE = "restore"
+
+SUB_WLED = "wled"
+SUB_HUE = "hue"
+SUB_LIGHT = "light"
 
 DDP_PORT = 4048
 FPS = 40

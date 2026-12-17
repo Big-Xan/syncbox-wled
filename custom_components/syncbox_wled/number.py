@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from homeassistant.components.number import NumberEntityDescription, NumberMode, RestoreNumber
 from homeassistant.const import PERCENTAGE, EntityCategory
 
-from .entity import SyncBoxEntity
+from .entity import OutputEntity, SyncBoxEntity, output_subentries
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -26,6 +26,8 @@ NUMBERS = (
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:  # noqa: ANN001
     async_add_entities(SyncNumber(entry, d) for d in NUMBERS)
+    for sid in output_subentries(entry):
+        async_add_entities([OutputBrightness(entry, sid, "output_brightness")], config_subentry_id=sid)
 
 
 class SyncNumber(SyncBoxEntity, RestoreNumber):
@@ -46,4 +48,25 @@ class SyncNumber(SyncBoxEntity, RestoreNumber):
 
     async def async_set_native_value(self, value: float) -> None:
         setattr(self.engine, self.entity_description.attr, float(value))
+        self.async_write_ha_state()
+
+
+class OutputBrightness(OutputEntity, RestoreNumber):
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_mode = NumberMode.SLIDER
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_number_data()) and last.native_value is not None:
+            self.output.brightness = float(last.native_value)
+
+    @property
+    def native_value(self) -> float:
+        return self.output.brightness
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.output.brightness = float(value)
         self.async_write_ha_state()

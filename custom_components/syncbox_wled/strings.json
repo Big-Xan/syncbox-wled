@@ -2,84 +2,119 @@
   "config": {
     "step": {
       "user": {
-        "title": "WLED to drive",
-        "description": "Pick the WLED controller that should follow the sync box. The sync box only broadcasts while Wi-Fi sync is turned on in its app.",
-        "data": {
-          "host": "WLED host or IP"
-        }
-      },
-      "layout": {
-        "title": "LED layout",
-        "description": "Describe the LED loop around the room ({leds} LEDs on this WLED). The TV is on the front wall. Side 1 is the first wall the strip runs along from the start corner; sides 2-4 follow in order. Offset = dark LEDs before the loop starts.",
-        "data": {
-          "start_corner": "Corner where LED 0 is",
-          "direction": "From that corner the strip first runs…",
-          "side_1": "LEDs on side 1",
-          "side_2": "LEDs on side 2",
-          "side_3": "LEDs on side 3",
-          "side_4": "LEDs on side 4",
-          "offset": "Offset (dark LEDs at the start)"
-        }
+        "title": "Sync Box",
+        "description": "Listens for the HDMI sync box's Wi-Fi broadcast (turn Wi-Fi sync on in its app). After this, add outputs: WLED strips, a Hue entertainment area, or any colour light."
       }
     },
-    "error": {
-      "cannot_connect": "Couldn't reach a WLED controller at that address.",
-      "too_many_leds": "The sides plus offset use more LEDs than the controller has.",
-      "side_too_short": "Every side needs at least 1 LED."
-    },
     "abort": {
-      "already_configured": "This WLED controller is already set up."
+      "already_configured": "The sync box is already set up. Add outputs from its page instead."
     }
   },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Sync Box options",
-        "menu_options": {
-          "layout": "LED layout",
-          "hue": "Philips Hue Entertainment (stream to Hue lamps)",
-          "hue_remove": "Stop using Hue"
+  "config_subentries": {
+    "wled": {
+      "entry_type": "WLED output",
+      "initiate_flow": {
+        "user": "Add WLED output"
+      },
+      "step": {
+        "user": {
+          "title": "WLED controller",
+          "description": "Pick the WLED controller and how its LEDs are laid out.",
+          "data": {
+            "host": "WLED host or IP",
+            "mode": "Layout"
+          }
+        },
+        "loop": {
+          "title": "Room loop",
+          "description": "Describe the LED loop around the room ({leds} LEDs on this WLED). The TV is on the front wall. Side 1 is the first wall the strip runs along from the start corner; sides 2-4 follow in order. Offset = dark LEDs before the loop starts.",
+          "data": {
+            "start_corner": "Corner where LED 0 is",
+            "direction": "From that corner the strip first runs…",
+            "side_1": "LEDs on side 1",
+            "side_2": "LEDs on side 2",
+            "side_3": "LEDs on side 3",
+            "side_4": "LEDs on side 4",
+            "offset": "Offset (dark LEDs at the start)"
+          }
+        },
+        "segments": {
+          "title": "Segments",
+          "description": "One line per segment ({leds} LEDs, numbered from 0): `<first>-<last> <target>`.\n\nTarget is a path, where colours run along the LEDs: `top R>L`, `left T>B`, `bottom L>R`, `right B>T`, or any `rowN`/`colN` (the screen is 6 columns x 4 rows).\n\nOr a solid region: `all`, `left`, `right`, `top`, `bottom`, `center`, `top_left` ..., or `c0-1 r0-3` (columns 0-1, rows 0-3).\n\nExample for a strip behind a TV going up the right, across the top and down the left:\n`0-29 right B>T`\n`30-89 top R>L`\n`90-119 left T>B`\n\n{error}",
+          "data": {
+            "segments": "Segments"
+          }
         }
       },
-      "layout": {
-        "title": "LED layout",
-        "description": "{leds} LEDs on this WLED. TV is on the front wall.",
-        "data": {
-          "start_corner": "Corner where LED 0 is",
-          "direction": "From that corner the strip first runs…",
-          "side_1": "LEDs on side 1",
-          "side_2": "LEDs on side 2",
-          "side_3": "LEDs on side 3",
-          "side_4": "LEDs on side 4",
-          "offset": "Offset (dark LEDs at the start)"
-        }
+      "error": {
+        "cannot_connect": "Couldn't reach a WLED controller at that address.",
+        "too_many_leds": "The sides plus offset use more LEDs than the controller has.",
+        "side_too_short": "Every side needs at least 1 LED.",
+        "bad_segments": "Check the segments."
       },
-      "hue": {
-        "title": "Hue bridge",
-        "description": "Enter the Hue bridge address. If this integration isn't paired with it yet, press the round link button on top of the bridge first, then submit within 30 seconds.\n\nAlready have an entertainment-capable key (application key + clientkey)? Fill both in and no button press is needed.\n\nCreate an entertainment area in the Hue app first (Settings → Entertainment areas) containing the lamps to sync. Lamps placed left/right and high/low in the area follow that part of the screen.",
-        "data": {
-          "hue_host": "Hue bridge IP",
-          "hue_app_key": "Application key (optional)",
-          "hue_client_key": "Client key (optional)"
-        }
-      },
-      "hue_area": {
-        "title": "Entertainment area",
-        "description": "While syncing, the bridge locks these lamps to the stream; normal control resumes a few seconds after the screen stops.",
-        "data": {
-          "hue_entertainment_config": "Entertainment area"
-        }
+      "abort": {
+        "reconfigure_successful": "Output updated."
       }
     },
-    "error": {
-      "too_many_leds": "The sides plus offset use more LEDs than the controller has.",
-      "side_too_short": "Every side needs at least 1 LED.",
-      "hue_link_button": "Press the link button on the Hue bridge, then submit again.",
-      "hue_cannot_connect": "Couldn't reach a Hue bridge at that address.",
-      "hue_bad_key": "The bridge rejected that application key."
+    "hue": {
+      "entry_type": "Hue entertainment area",
+      "initiate_flow": {
+        "user": "Add Hue entertainment area"
+      },
+      "step": {
+        "user": {
+          "title": "Hue bridge",
+          "description": "Enter the Hue bridge address. If this integration isn't paired with it yet, press the round link button on top of the bridge first, then submit within 30 seconds.\n\nAlready have an entertainment-capable key (application key + clientkey)? Fill both in and no button press is needed.\n\nCreate an entertainment area in the Hue app first (Settings → Entertainment areas) containing the lamps to sync. Lamps placed left/right and high/low in the area follow that part of the screen.",
+          "data": {
+            "hue_host": "Hue bridge IP",
+            "hue_app_key": "Application key (optional)",
+            "hue_client_key": "Client key (optional)"
+          }
+        },
+        "area": {
+          "title": "Entertainment area",
+          "description": "Lamps follow the part of the screen matching their position in the Hue app. To override a lamp, add a line `<channel>=<region>`, e.g. `0=left` (channel numbers are the order lamps were added to the area, starting at 0). While syncing, the bridge locks these lamps to the stream.",
+          "data": {
+            "hue_entertainment_config": "Entertainment area",
+            "hue_overrides": "Per-lamp regions (optional)"
+          }
+        }
+      },
+      "error": {
+        "hue_link_button": "Press the link button on the Hue bridge, then submit again.",
+        "hue_cannot_connect": "Couldn't reach a Hue bridge at that address.",
+        "hue_bad_key": "The bridge rejected that application key.",
+        "bad_overrides": "Use one `channel=region` per line, e.g. `0=left`."
+      },
+      "abort": {
+        "hue_no_areas": "No entertainment areas found on the bridge. Create one in the Hue app first.",
+        "reconfigure_successful": "Output updated."
+      }
     },
-    "abort": {
-      "hue_no_areas": "No entertainment areas found on the bridge. Create one in the Hue app first."
+    "light": {
+      "entry_type": "Colour lights",
+      "initiate_flow": {
+        "user": "Add colour lights"
+      },
+      "step": {
+        "user": {
+          "title": "Colour lights",
+          "description": "Any Home Assistant light with colour. Lights are updated through their own integration, so keep the rate modest (2 Hz suits Zigbee/Wi-Fi bulbs). Region: a preset or `c0-1 r0-3` (columns 0-5, rows 0-3 of the screen).",
+          "data": {
+            "entity_id": "Lights",
+            "region": "Screen region",
+            "rate": "Updates per second",
+            "transition": "Fade time",
+            "restore": "Restore the lights when sync stops"
+          }
+        }
+      },
+      "error": {
+        "bad_region": "Unknown region. Use a preset or e.g. `c0-1 r0-3`."
+      },
+      "abort": {
+        "reconfigure_successful": "Output updated."
+      }
     }
   },
   "selector": {
@@ -96,6 +131,26 @@
         "toward_front": "Along the front/back wall",
         "toward_side": "Along a side wall"
       }
+    },
+    "mode": {
+      "options": {
+        "loop": "Loop around the room (4 walls)",
+        "segments": "Custom segments"
+      }
+    },
+    "region": {
+      "options": {
+        "all": "Whole screen",
+        "left": "Left edge",
+        "right": "Right edge",
+        "top": "Top edge",
+        "bottom": "Bottom edge",
+        "center": "Centre",
+        "top_left": "Top left",
+        "top_right": "Top right",
+        "bottom_left": "Bottom left",
+        "bottom_right": "Bottom right"
+      }
     }
   },
   "entity": {
@@ -103,8 +158,8 @@
       "sync": {
         "name": "Screen sync"
       },
-      "hue_sync": {
-        "name": "Hue sync"
+      "enabled": {
+        "name": "Sync"
       }
     },
     "number": {
@@ -116,6 +171,9 @@
       },
       "snap": {
         "name": "Snap threshold"
+      },
+      "output_brightness": {
+        "name": "Brightness"
       }
     },
     "sensor": {

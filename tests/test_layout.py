@@ -36,3 +36,25 @@ def test_hue_channel_zone():
     assert cz(1, -1, 6, 4) == (3, 5)      # bottom-right
     assert cz(0.9, 0, 6, 4)[1] == 5       # right-hand lamp -> right column
     assert cz(-0.9, 0, 6, 4)[1] == 0
+
+
+def test_regions_and_segments():
+    import pytest
+    from syncbox_wled.regions import LayoutError, SegmentMapper, parse_segments, path_cells, region_cells
+    assert region_cells("left", 6, 4) == [0, 6, 12, 18]
+    assert region_cells("c4-5 r0-1", 6, 4) == [4, 5, 10, 11]
+    assert region_cells("top_right", 6, 4) == [4, 5, 10, 11]
+    assert path_cells("top R>L", 6, 4) == [5, 4, 3, 2, 1, 0]
+    assert path_cells("right B>T", 6, 4) == [23, 17, 11, 5]
+    with pytest.raises(LayoutError):
+        region_cells("middle", 6, 4)
+    with pytest.raises(LayoutError):
+        parse_segments("0-10 top T>B", 50)
+    with pytest.raises(LayoutError):
+        parse_segments("0-60 top L>R", 50)
+    segs = parse_segments("# behind the TV\n0-5 top L>R\n6-9 center  # solid", 10)
+    zones = [(c * 40, 0, 0) for r in range(4) for c in range(6)]  # red ramps left->right
+    out = SegmentMapper(segs, 10).render(zones, 6, 4)
+    reds = [out[i * 3] for i in range(10)]
+    assert reds[0] == 0 and reds[5] == 200 and reds[0:6] == sorted(reds[0:6])
+    assert reds[6] == reds[9] == 100  # centre = columns 2-3 -> (80+120)/2

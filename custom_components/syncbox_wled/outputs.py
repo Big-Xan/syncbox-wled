@@ -1,0 +1,128 @@
+"""Outputs: where the smoothed screen colours go.
+
+Every output implements ``update(zones, cols, rows, brightness, live)`` (called
+every engine tick, ~40 Hz, from the event loop) and ``async stop()``.
+``brightness`` is 0..1 and already combines the global and per-output sliders.
+"""
+from __future__ import annotations
+
+import logging
+import socket
+import struct
+import time
+
+from homeassistant.core import HomeAssistant
+
+from .const import DDP_PORT
+from .regions import average, region_cells
+
+_LOGGER = logging.getLogger(__name__)
+
+RELEASE_AFTER = 5.0  # s without screen data before plain lights are restored
+
+
+class OutputBase:
+    def __init__(self, subentry_id: str, title: str) -> None:
+        self.subentry_id = subentry_id
+        self.title = title
+        self.enabled = True
+        self.brightness = 100.0  # per-output %, restored by its number entity
+
+    def update(self, zones, cols: int, rows: int, brightness: float, live: bool) -> None:  # noqa: ANN001
+        raise NotImplementedError
+
+    async def stop(self) -> None:
+        """Release the lights (output may be resumed later)."""
+        return None
+
+    def close(self) -> None:
+        """Free resources at unload."""
+        return None
+
+
+class WledOutput(OutputBase):
+    """DDP to a WLED controller (port 4048)."""
+
+    def __init__(self, subentry_id: str, title: str, host: str, led_count: int, mapper) -> None:  # noqa: ANN001
+        super().__init__(subentry_id, title)
+        self.host = host
+        self.led_count = led_count
+        self.mapper = mapper
+        self._seq = 0
+        self._tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._tx.setblocking(False)
+
+    def update(self, zones, cols, rows, brightness, live) -> None:  # noqa: ANN001
+        if not live:
+            return  # WLED falls back to its own effect after its realtime timeout
+        data = self.mapper.render(zones, cols, rows, brightness)
+        self._seq = self._seq % 15 + 1
+        hdr = struct.pack(">BBBBIH", 0x41, self._seq, 0x01, 0x01, 0, len(data))
+        try:
+            self._tx.sendto(hdr + data, (self.host, DDP_PORT))
+        except OSError as err:  # WLED offline, network hiccup
+            _LOGGER.debug("DDP send to %s failed: %s", self.host, err)
+
+    def close(self) -> None:
+        self._tx.close()
+
+
+class LightOutput(OutputBase):
+    """Any Home Assistant colour light, driven through light.turn_on at a modest rate."""
+
+    def __init__(self, hass: HomeAssistant, subentry_id: str, title: str, entity_ids: list[str], region: str,
+                 rate: float, transition: float, restore: bool) -> None:
+        super().__init__(subentry_id, title)
+        self.hass = hass
+        self.entity_ids = entity_ids
+        self.region = region
+        self.period = 1.0 / max(0.2, rate)
+        self.transition = transition
+        self.restore = restore
+        self._cells: list[int] = []
+        self._grid: tuple[int, int] | None = None
+        self._active = False
+        self._last_live = 0.0
+        self._last_send = 0.0
+        self._last_sent: tuple[tuple[int, int, int], int] | None = None
+        self._scene = "syncbox_restore_" + subentry_id.lower()
+
+    def _call(self, domain: str, service: str, data: dict) -> None:
+        self.hass.async_create_task(self.hass.services.async_call(domain, service, data, blocking=False))
+
+    def update(self, zones, cols, rows, brightness, live) -> None:  # noqa: ANN001
+        now = time.monotonic()
+        if not live:
+            if self._active and now - self._last_live > RELEASE_AFTER:
+                self._active = False
+                self._last_sent = None
+                if self.restore:
+                    self._call("scene", "turn_on", {"entity_id": f"scene.{self._scene}"})
+            return
+        self._last_live = now
+        if not self._active:
+            self._active = True
+            if self.restore:
+                self._call("scene", "create", {"scene_id": self._scene, "snapshot_entities": self.entity_ids})
+        if now - self._last_send < self.period:
+            return
+        if self._grid != (cols, rows):
+            self._cells = region_cells(self.region, cols, rows)
+            self._grid = (cols, rows)
+        rgb = average(zones, self._cells)
+        peak = max(rgb)
+        norm = tuple(int(v * 255 / peak) for v in rgb) if peak > 0 else (255, 255, 255)
+        bri = max(10, min(255, int(peak * brightness)))
+        if self._last_sent:
+            (pc, pb) = self._last_sent
+            if max(abs(a - b) for a, b in zip(norm, pc)) < 6 and abs(bri - pb) < 6 and now - self._last_send < 5:
+                return
+        self._last_send = now
+        self._last_sent = (norm, bri)  # type: ignore[assignment]
+        self._call("light", "turn_on", {"entity_id": self.entity_ids, "rgb_color": list(norm),
+                                        "brightness": bri, "transition": self.transition})
+
+    async def stop(self) -> None:
+        if self._active and self.restore:
+            await self.hass.services.async_call("scene", "turn_on", {"entity_id": f"scene.{self._scene}"})
+        self._active = False

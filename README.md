@@ -8,6 +8,30 @@ HDMI sync box (e.g. the FancyLEDs "HDMI 2.1 Fancy Sync Box") onto any WLED strip
 
 **Status:** ⚠️ experimental — tested on one box and one setup so far. Expect rough edges; reports with packet captures welcome.
 
+## Outputs (v0.3+)
+
+The integration entry is the sync box itself. Everything it drives is an **output**, added from the integration's page with **Add WLED output**, **Add Hue entertainment area** or **Add colour lights**. Each output has its own on/off switch and brightness; the box's *Screen sync* switch, brightness, smoothing and snap apply to all of them.
+
+**Screen grid.** The box reports a 6×4 grid of zones. Outputs map onto it with:
+
+* regions (averaged): `all left right top bottom center top_left top_right bottom_left bottom_right`, or `c0-1 r0-3` (columns 0–1, rows 0–3);
+* paths (colours run along the LEDs, WLED only): `top R>L`, `left T>B`, `bottom L>R`, `right B>T`, `row1 L>R`, `col3 T>B`.
+
+**WLED** either as a loop around the room (4 walls) or as custom segments, one per line:
+
+```
+0-29    right B>T     # up the right of the TV
+30-89   top R>L       # across the top
+90-119  left T>B      # down the left
+120-149 center        # solid colour, e.g. a shelf strip
+```
+
+**Hue entertainment area**: lamps follow their position in the Hue app, or override per lamp with `0=left`.
+
+**Colour lights**: any HA light with colour, at a modest rate (default 2 Hz) through its own integration; optionally restored when sync stops.
+
+Upgrading from 0.2 converts the existing WLED and Hue settings into outputs automatically.
+
 ## Philips Hue (optional)
 
 Hue lamps can follow the screen too, at about 25 updates/second over the Hue Entertainment API (the same streaming the Hue Sync products use).

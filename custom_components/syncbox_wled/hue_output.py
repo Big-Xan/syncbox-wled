@@ -8,7 +8,9 @@ import time
 import aiohttp
 
 from .hue_stream import HueStream, HueStreamError
+from .outputs import OutputBase
 from .protocol import RGB
+from .regions import average, region_cells
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -23,8 +25,11 @@ def channel_zone(x: float, z: float, cols: int, rows: int) -> tuple[int, int]:
     return row, col
 
 
-class HueOutput:
-    def __init__(self, session: aiohttp.ClientSession, host: str, app_key: str, client_key: str, config_id: str) -> None:
+class HueOutput(OutputBase):
+    def __init__(self, subentry_id: str, title: str, session: aiohttp.ClientSession, host: str, app_key: str,
+                 client_key: str, config_id: str, overrides: dict[int, str] | None = None) -> None:
+        super().__init__(subentry_id, title)
+        self.overrides = overrides or {}  # channel id -> region spec, instead of the Hue position
         self._session = session
         self.host = host
         self._app_key = app_key
@@ -96,8 +101,11 @@ class HueOutput:
         self._last_send = now
         frame: dict[int, RGB] = {}
         for ch, (x, z) in self._channels.items():
-            r, c = channel_zone(x, z, cols, rows)
-            v = zones[r * cols + c]
+            if ch in self.overrides:
+                v = average(zones, region_cells(self.overrides[ch], cols, rows))
+            else:
+                r, c = channel_zone(x, z, cols, rows)
+                v = zones[r * cols + c]
             frame[ch] = tuple(min(255, int(v[i] * brightness)) for i in range(3))  # type: ignore[assignment]
         try:
             self._stream.send(frame)

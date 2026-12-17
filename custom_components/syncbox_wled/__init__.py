@@ -1,22 +1,38 @@
-"""Sync Box → WLED: mirror a Tuya HDMI sync box's screen colours onto WLED."""
+"""Sync Box → WLED: mirror a Tuya HDMI sync box's screen colours onto WLED, Hue and other lights.
+
+One config entry per sync box; every light/strip it drives is a config sub-entry
+("output") of type wled, hue or light.
+"""
 from __future__ import annotations
 
-from homeassistant.config_entries import ConfigEntry
+import logging
+from types import MappingProxyType
+
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
-    CONF_DIRECTION, CONF_HOST, CONF_LED_COUNT, CONF_OFFSET, CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3,
-    CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST, CONF_SIDE_4, CONF_START_CORNER,
-    signal_update,
+    CONF_DIRECTION, CONF_ENTITIES, CONF_HOST, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST,
+    CONF_HUE_OVERRIDES, CONF_LED_COUNT, CONF_MODE, CONF_OFFSET, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS,
+    CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3, CONF_SIDE_4, CONF_START_CORNER, CONF_TRANSITION, DOMAIN, SUB_HUE,
+    SUB_LIGHT, SUB_WLED, signal_update,
 )
-from .hue_output import HueOutput
 from .engine import SyncEngine
-from .layout import LoopLayout
+from .hue_output import HueOutput
+from .layout import LoopLayout, Mapper
+from .outputs import LightOutput, WledOutput
+from .regions import SegmentMapper, parse_segments
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SWITCH, Platform.NUMBER, Platform.SENSOR, Platform.BINARY_SENSOR]
+WLED_KEYS = (CONF_HOST, CONF_LED_COUNT, CONF_START_CORNER, CONF_DIRECTION, CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3,
+             CONF_SIDE_4, CONF_OFFSET)
+HUE_KEYS = (CONF_HUE_HOST, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG)
 
 type SyncBoxConfigEntry = ConfigEntry[SyncEngine]
 
@@ -30,17 +46,62 @@ def layout_from(cfg: dict) -> LoopLayout:
     )
 
 
+def parse_overrides(text: str) -> dict[int, str]:
+    """'0=left' per line -> {0: 'left'}."""
+    out: dict[int, str] = {}
+    for line in (text or "").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            ch, _, region = line.partition("=")
+            out[int(ch)] = region.strip()
+    return out
+
+
+def build_output(hass: HomeAssistant, sub: ConfigSubentry):  # noqa: ANN201
+    d = sub.data
+    if sub.subentry_type == SUB_WLED:
+        leds = int(d[CONF_LED_COUNT])
+        mapper = (SegmentMapper(parse_segments(d[CONF_SEGMENTS], leds), leds) if d.get(CONF_MODE) == "segments"
+                  else Mapper(layout_from(d), leds))
+        return WledOutput(sub.subentry_id, sub.title, d[CONF_HOST], leds, mapper)
+    if sub.subentry_type == SUB_HUE:
+        return HueOutput(sub.subentry_id, sub.title, async_get_clientsession(hass, verify_ssl=False),
+                         d[CONF_HUE_HOST], d[CONF_HUE_APP_KEY], d[CONF_HUE_CLIENT_KEY], d[CONF_HUE_CONFIG],
+                         parse_overrides(d.get(CONF_HUE_OVERRIDES, "")))
+    if sub.subentry_type == SUB_LIGHT:
+        return LightOutput(hass, sub.subentry_id, sub.title, list(d[CONF_ENTITIES]), d[CONF_REGION],
+                           float(d.get(CONF_RATE, 2)), float(d.get(CONF_TRANSITION, 0.5)), bool(d.get(CONF_RESTORE, True)))
+    return None
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """v1 (one WLED + optional Hue in data/options) -> v2 (sync box entry + output sub-entries)."""
+    if entry.version == 1:
+        cfg = {**entry.data, **entry.options}
+        wled = ConfigSubentry(data=MappingProxyType({**{k: cfg[k] for k in WLED_KEYS if k in cfg}, CONF_MODE: "loop"}),
+                              subentry_type=SUB_WLED, title=f"WLED {cfg[CONF_HOST]}", unique_id=f"wled_{cfg[CONF_HOST]}")
+        hass.config_entries.async_add_subentry(entry, wled)
+        if cfg.get(CONF_HUE_CONFIG):
+            hue = ConfigSubentry(data=MappingProxyType({k: cfg[k] for k in HUE_KEYS}), subentry_type=SUB_HUE,
+                                 title="Hue entertainment area", unique_id=f"hue_{cfg[CONF_HUE_CONFIG]}")
+            hass.config_entries.async_add_subentry(entry, hue)
+            reg = er.async_get(hass)
+            if eid := reg.async_get_entity_id("switch", DOMAIN, f"{entry.entry_id}_hue_sync"):
+                reg.async_update_entity(eid, new_unique_id=f"{entry.entry_id}_{hue.subentry_id}_enabled",
+                                        config_subentry_id=hue.subentry_id)
+        hass.config_entries.async_update_entry(entry, data={}, options={}, unique_id=DOMAIN, version=2)
+        _LOGGER.info("Migrated Sync Box entry to v2 (outputs as sub-entries)")
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: SyncBoxConfigEntry) -> bool:
-    cfg = {**entry.data, **entry.options}
-    engine = SyncEngine(
-        cfg[CONF_HOST],
-        int(cfg[CONF_LED_COUNT]),
-        layout_from(cfg),
-        lambda: async_dispatcher_send(hass, signal_update(entry.entry_id)),
-    )
-    if cfg.get(CONF_HUE_CONFIG):
-        engine.hue = HueOutput(async_get_clientsession(hass, verify_ssl=False), cfg[CONF_HUE_HOST],
-                               cfg[CONF_HUE_APP_KEY], cfg[CONF_HUE_CLIENT_KEY], cfg[CONF_HUE_CONFIG])
+    engine = SyncEngine(lambda: async_dispatcher_send(hass, signal_update(entry.entry_id)))
+    for sub in entry.subentries.values():
+        try:
+            if (out := build_output(hass, sub)) is not None:
+                engine.outputs.append(out)
+        except Exception:  # noqa: BLE001 - a broken output must not take the box down
+            _LOGGER.exception("Could not set up output %s", sub.title)
     await engine.start()
     entry.runtime_data = engine
     entry.async_on_unload(entry.add_update_listener(_reload))
