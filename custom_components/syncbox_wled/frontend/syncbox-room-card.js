@@ -200,7 +200,7 @@ class SyncBoxRoomCard extends HTMLElement {
       </div>
       <div class="body">
         <div class="planbox"><svg id="plan"></svg>
-          <div class="hint">Top-down view. Drag the TV, lamps and strip corners to where they are (select the TV to turn it); heights are in the panel.</div></div>
+          <div class="hint">Top-down view. Drag the TV, lamps, strips (by their line) and strip corners to where they are (select the TV to turn it); heights are in the panel.</div></div>
         <div class="side">
           <div class="screen"><div class="lbl">Screen</div><div id="screen"></div></div>
           <div id="panel"></div>
@@ -289,9 +289,7 @@ class SyncBoxRoomCard extends HTMLElement {
     svg.innerHTML = g;
     svg.querySelectorAll(".handle").forEach(h => h.addEventListener("pointerdown", e => this._startDrag(e, h)));
     svg.querySelector(".tvh").addEventListener("pointerdown", e => this._dragTv(e, e.target.classList.contains("rot")));
-    svg.querySelectorAll(".path").forEach(p => p.addEventListener("pointerdown", e => {
-      this._sel = { obj: +p.dataset.obj, pt: null }; this._drawAll(); e.stopPropagation();
-    }));
+    svg.querySelectorAll(".path").forEach(p => p.addEventListener("pointerdown", e => this._dragPath(e, +p.dataset.obj)));
     svg.onpointerdown = () => { if (this._sel) { this._sel = null; this._drawAll(); } };
     this._paintColours();
   }
@@ -347,6 +345,31 @@ class SyncBoxRoomCard extends HTMLElement {
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       if (this._dirty) this._changed(true);
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  }
+
+  _dragPath(e, oi) {
+    // drag the whole strip: every corner moves together, kept inside the room
+    e.stopPropagation(); e.preventDefault();
+    this._sel = { obj: oi, pt: null }; this._drawAll();
+    const r = this._room, o = r.objects[oi], start = this._svgPoint(e);
+    const orig = o.points.map(p => ({ x: p.x, y: p.y }));
+    const xs = orig.map(p => p.x), ys = orig.map(p => p.y);
+    const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const move = ev => {
+      const q = this._svgPoint(ev);
+      let dx = round(q.x - start.x), dy = round(q.y - start.y);
+      dx = clamp(dx, -minX, r.width - maxX); dy = clamp(dy, -minY, r.depth - maxY);
+      // snap the shape's edges onto the walls when close
+      if (Math.abs(minX + dx) < WALL_SNAP) dx = -minX; if (Math.abs(r.width - (maxX + dx)) < WALL_SNAP) dx = r.width - maxX;
+      if (Math.abs(minY + dy) < WALL_SNAP) dy = -minY; if (Math.abs(r.depth - (maxY + dy)) < WALL_SNAP) dy = r.depth - maxY;
+      o.points.forEach((p, i) => { p.x = +(orig[i].x + dx).toFixed(3); p.y = +(orig[i].y + dy).toFixed(3); });
+      this._dirty = true; this._drawPlan(); this._drawScreen();
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      if (this._dirty) this._changed(true); else this._drawAll();
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   }
@@ -593,7 +616,7 @@ const CSS = `
   .rotline { stroke: var(--primary-color); stroke-width: .015; stroke-dasharray: .04 .03; }
   .rot { fill: var(--card-background-color, #fff); stroke: var(--primary-color); stroke-width: .03; cursor: crosshair; } .tvh.vsel .tv { fill: var(--primary-color); }
   .walltxt { font-size: .16px; fill: var(--secondary-text-color); text-anchor: middle; }
-  .path { fill: none; stroke-width: .05; stroke-opacity: .35; cursor: pointer; }
+  .path { fill: none; stroke-width: .12; stroke-opacity: .25; cursor: move; }
   .path.sel { stroke-opacity: .8; }
   .led { stroke: none; pointer-events: none; }
   .handle { cursor: grab; }
