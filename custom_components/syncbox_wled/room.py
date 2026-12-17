@@ -43,8 +43,10 @@ def apply_room(engine, room: dict) -> None:  # noqa: ANN001
     from .outputs import LightOutput, WledOutput
     from .roommap import RoomRenderer, objects_for, path_leds, path_points, to_uv
 
+    has_layout = bool(room and room.get("objects"))
     for out in engine.outputs:
         objs = objects_for(room, out.subentry_id)
+        out.idle = has_layout and not objs  # with a room layout, only placed outputs run
         if isinstance(out, WledOutput):
             leds = [led for o in objs if o.get("kind") == "path" and len(o.get("points", [])) >= 2
                     for led in path_leds(path_points(o), room)]

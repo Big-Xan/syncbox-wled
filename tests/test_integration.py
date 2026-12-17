@@ -237,4 +237,7 @@ async def test_room_add_output(hass, hass_ws_client):
     assert (await ws.receive_json())["success"]
     light = entry.runtime_data.output(lid)
     assert light.room == (0.0, 0.5)
+    # the WLED isn't on the plan, so it stays idle while a layout exists
+    wled_out = next(o for o in entry.runtime_data.outputs if o.subentry_id != lid)
+    assert wled_out.idle and not light.idle
     await hass.config_entries.async_unload(entry.entry_id)

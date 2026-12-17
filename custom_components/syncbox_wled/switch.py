@@ -53,7 +53,10 @@ class OutputSwitch(OutputEntity, SwitchEntity, RestoreEntity):
     @property
     def extra_state_attributes(self) -> dict:
         o = self.output
-        return {"streaming": o.active, "last_error": o.error} if hasattr(o, "active") else {}
+        attrs = {"placed_in_room": not o.idle}
+        if hasattr(o, "active"):
+            attrs.update(streaming=o.active, last_error=o.error)
+        return attrs
 
     async def async_turn_on(self, **kwargs) -> None:  # noqa: ANN003
         self.output.enabled = True

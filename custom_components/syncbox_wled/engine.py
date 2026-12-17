@@ -117,7 +117,7 @@ class SyncEngine:
         f = self.frame
         cols, rows = (f.cols, f.rows) if f else (0, 0)
         for o in self.outputs:
-            live = bool(have and self.enabled and o.enabled)
+            live = bool(have and self.enabled and o.enabled and not o.idle)
             try:
                 o.update(self._cur, cols, rows, self.brightness / 100.0 * o.brightness / 100.0, live)
             except Exception:  # noqa: BLE001 - one bad output must not stop the others

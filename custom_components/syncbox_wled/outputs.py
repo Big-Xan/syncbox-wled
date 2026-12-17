@@ -29,6 +29,7 @@ class OutputBase:
         self.enabled = True
         self.brightness = 100.0  # per-output %, restored by its number entity
         self.room = None  # placement from the room card; overrides the configured mapping when set
+        self.idle = False  # True when a room layout exists but this output isn't placed in it
 
     def update(self, zones, cols: int, rows: int, brightness: float, live: bool) -> None:  # noqa: ANN001
         raise NotImplementedError
