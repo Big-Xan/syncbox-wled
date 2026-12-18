@@ -2,6 +2,10 @@
 
 All notable changes. Versions follow the GitHub releases.
 
+## 0.5.4 (2026-12-17)
+
+* Passes Home Assistant's hassfest check: manifest key order, no angle brackets in UI text.
+
 ## 0.5.3 (2026-12-17)
 
 * Diagnostics download (Hue keys removed).

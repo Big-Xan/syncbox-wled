@@ -40,7 +40,7 @@
         },
         "segments": {
           "title": "Segments",
-          "description": "One line per segment ({leds} LEDs, numbered from 0): `<first>-<last> <target>`.\n\nTarget is a path, where colours run along the LEDs: `top R>L`, `left T>B`, `bottom L>R`, `right B>T`, or any `rowN`/`colN` (the screen is 6 columns x 4 rows).\n\nOr a solid region: `all`, `left`, `right`, `top`, `bottom`, `center`, `top_left` ..., or `c0-1 r0-3` (columns 0-1, rows 0-3).\n\nExample for a strip behind a TV going up the right, across the top and down the left:\n`0-29 right B>T`\n`30-89 top R>L`\n`90-119 left T>B`\n\n{error}",
+          "description": "One line per segment ({leds} LEDs, numbered from 0): `first-last target`.\n\nTarget is a path, where colours run along the LEDs: `top R>L`, `left T>B`, `bottom L>R`, `right B>T`, or any `rowN`/`colN` (the screen is 6 columns x 4 rows).\n\nOr a solid region: `all`, `left`, `right`, `top`, `bottom`, `center`, `top_left` ..., or `c0-1 r0-3` (columns 0-1, rows 0-3).\n\nExample for a strip behind a TV going up the right, across the top and down the left:\n`0-29 right B>T`\n`30-89 top R>L`\n`90-119 left T>B`\n\n{error}",
           "data": {
             "segments": "Segments"
           }
@@ -73,7 +73,7 @@
         },
         "area": {
           "title": "Entertainment area",
-          "description": "Lamps follow the part of the screen matching their position in the Hue app. To override a lamp, add a line `<channel>=<region>`, e.g. `0=left` (channel numbers are the order lamps were added to the area, starting at 0). While syncing, the bridge locks these lamps to the stream.",
+          "description": "Lamps follow the part of the screen matching their position in the Hue app. To override a lamp, add a line `channel=region`, e.g. `0=left` (channel numbers are the order lamps were added to the area, starting at 0). While syncing, the bridge locks these lamps to the stream.",
           "data": {
             "hue_entertainment_config": "Entertainment area",
             "hue_overrides": "Per-lamp regions (optional)"

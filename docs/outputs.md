@@ -47,7 +47,7 @@ Streams over the Hue **Entertainment API** at about 25 updates a second.
    high/low positions decide which part of the screen each follows.
 2. **Add Hue entertainment area**, enter the bridge IP and either press the bridge's link button, or paste an
    existing application key and client key.
-3. Pick the area. Optionally override lamps, one per line: `<channel>=<region>`, e.g. `0=left`.
+3. Pick the area. Optionally override lamps, one per line: `channel=region`, e.g. `0=left`.
 
 While streaming, the bridge locks those lamps to the stream; they return to normal a few seconds after it stops.
 The output's Sync switch has `streaming` and `last_error` attributes.

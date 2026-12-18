@@ -28,7 +28,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-          cache: pip
       - run: pip install pytest-homeassistant-custom-component
       - run: python -m pytest -q
       - run: node --check custom_components/syncbox_wled/frontend/syncbox-room-card.js
