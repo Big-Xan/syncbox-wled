@@ -241,3 +241,17 @@ async def test_room_add_output(hass, hass_ws_client):
     wled_out = next(o for o in entry.runtime_data.outputs if o.subentry_id != lid)
     assert wled_out.idle and not light.idle
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_diagnostics_redacts_hue_keys(hass):
+    from custom_components.syncbox_wled.diagnostics import async_get_config_entry_diagnostics
+    from homeassistant.config_entries import ConfigSubentryData
+
+    entry = MockConfigEntry(domain=DOMAIN, version=2, unique_id=DOMAIN, data={}, subentries_data=[
+        ConfigSubentryData(data={"hue_host": "1.2.3.4", "hue_app_key": "secret-app", "hue_client_key": "secret-client",
+                                 "hue_entertainment_config": "x", "hue_overrides": ""},
+                           subentry_type="hue", title="Hue", unique_id=None)])
+    entry.add_to_hass(hass)
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    text = str(diag)
+    assert "secret-app" not in text and "secret-client" not in text and "1.2.3.4" in text

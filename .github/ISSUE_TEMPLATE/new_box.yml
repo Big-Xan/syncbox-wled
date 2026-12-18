@@ -1,0 +1,20 @@
+name: Another sync box model
+description: Help add support for a different Tuya-based HDMI/screen sync box
+labels: [new-device]
+body:
+  - type: input
+    id: model
+    attributes: {label: Make and model}
+    validations: {required: true}
+  - type: dropdown
+    id: works
+    attributes:
+      label: Does it work already?
+      options: ["Yes", "Partly", "No data at all"]
+  - type: textarea
+    id: capture
+    attributes:
+      label: Packet capture
+      description: |
+        With Wi-Fi sync on in the box's app, capture ~10 s of UDP port 19875 on the same network, e.g.
+        `sudo tcpdump -i any -w box.pcap udp port 19875`, and attach the file (zip it first).

@@ -1,0 +1,27 @@
+name: Bug report
+description: Something isn't syncing or the card misbehaves
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: {label: Integration version, placeholder: "0.5.3"}
+    validations: {required: true}
+  - type: input
+    id: ha
+    attributes: {label: Home Assistant version}
+    validations: {required: true}
+  - type: input
+    id: box
+    attributes: {label: Sync box make and model, placeholder: "FancyLEDs HDMI 2.1 Fancy Sync Box"}
+  - type: textarea
+    id: what
+    attributes: {label: What happened, description: What you expected and what you saw instead.}
+    validations: {required: true}
+  - type: textarea
+    id: diag
+    attributes:
+      label: Diagnostics
+      description: Settings → Devices & services → Sync Box → ⋮ → Download diagnostics, then attach the file. Hue keys are removed automatically.
+  - type: textarea
+    id: logs
+    attributes: {label: Log lines, description: "Anything mentioning syncbox_wled from Settings → System → Logs.", render: text}

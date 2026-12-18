@@ -1,84 +1,57 @@
 # Sync Box → WLED
 
-Home Assistant integration that mirrors the live screen colours from a Tuya-based
-HDMI sync box (e.g. the FancyLEDs "HDMI 2.1 Fancy Sync Box") onto any WLED strip.
+[![Validate](https://github.com/jkomaha/syncbox-wled/actions/workflows/validate.yml/badge.svg)](https://github.com/jkomaha/syncbox-wled/actions/workflows/validate.yml)
+[![Release](https://img.shields.io/github/v/release/jkomaha/syncbox-wled)](https://github.com/jkomaha/syncbox-wled/releases)
 
-> Not affiliated with FancyLEDs or Tuya. Works with their boxes by listening to the
-> box's local Wi-Fi sync broadcast — no cloud account or device keys needed.
+A Home Assistant integration that takes the live screen colours from a Tuya-based HDMI sync box
+(such as the FancyLEDs "HDMI 2.1 Fancy Sync Box") and puts them on the rest of the room:
+WLED strips, Philips Hue lamps and any colour light Home Assistant can control.
 
-**Status:** ⚠️ experimental — tested on one box and one setup so far. Expect rough edges; reports with packet captures welcome.
+![Room layout card](docs/images/room-card.png)
 
-## Room layout card (v0.4+)
+* **Local only.** The box broadcasts its screen colours on your Wi-Fi; the integration listens.
+  No cloud account, Tuya keys or box changes.
+* **WLED at 40 fps** over DDP, as a loop around the room or custom segments.
+* **Hue Entertainment at ~25 Hz**, the same streaming the Hue Sync products use.
+* **Any other colour light** at a gentler rate, restored when the film stops.
+* **A room layout card**: draw the room, place the TV and the lights, and each light follows the
+  part of the screen in its direction.
 
-Instead of describing outputs in screen terms, place them in the room. The integration ships a dashboard card (no separate install):
+> Not affiliated with FancyLEDs, Tuya or Signify. **Status:** experimental. Tested with one box model so far;
+> reports and packet captures from other boxes are welcome.
+
+## Install
+
+**Home Assistant Marketplace / HACS:** add `https://github.com/jkomaha/syncbox-wled` as a custom
+repository (type *Integration*), install **Sync Box → WLED**, and restart Home Assistant.
+
+**Manual:** download `syncbox_wled.zip` from the [latest release](https://github.com/jkomaha/syncbox-wled/releases/latest),
+unzip it into `config/custom_components/syncbox_wled/` and restart.
+
+Then **Settings → Devices & services → Add integration → Sync Box → WLED**.
+
+## Quick start
+
+1. In the box's own app, turn on **Wi-Fi sync**. The box and Home Assistant must be on the same network
+   (the colours are a local broadcast).
+2. Add the integration. It shows **Streaming** as soon as the box sends colours.
+3. Add outputs on the integration page: **Add WLED output**, **Add Hue entertainment area** or
+   **Add colour lights**.
+4. Optional: add the room card to a dashboard and place the lights in your room.
 
 ```yaml
 type: custom:syncbox-room-card
 ```
 
-* Top-down plan with the TV on the front wall. Set the room's width, depth and height.
-* **Add to room** places each output: WLED strips as a path of corners with LED numbers at each corner (a loop setup is pre-filled), Hue lamps at their Hue-app positions, colour lights in the middle.
-* Drag lamps and corners; set heights in the side panel (Floor / Table / Shelf / Ceiling presets).
-* Each light follows the part of the screen in its direction: left/right picks the column, height picks the row, and on the ceiling front-to-back runs top-to-bottom of the screen.
-* Colours are live while the box streams; **Test pattern** previews the mapping without a film. The mini screen shows where the selected light samples.
-* **Save** applies it immediately. Outputs not placed in the room keep their configured mapping.
+## Documentation
 
-## Outputs (v0.3+)
+| | |
+|---|---|
+| [Setup](docs/setup.md) | Requirements, the box's app, adding the integration |
+| [Outputs](docs/outputs.md) | WLED loops and segments, Hue, colour lights, entities |
+| [Room layout card](docs/room-card.md) | Placing the TV and lights; how positions map to the screen |
+| [Troubleshooting](docs/troubleshooting.md) | No data, lag, lights not following, Wi-Fi tips |
+| [Protocol](docs/protocol.md) | The box's broadcast format, for porting to other boxes |
+| [Development](docs/development.md) | Tests, the card test page, releasing |
 
-The integration entry is the sync box itself. Everything it drives is an **output**, added from the integration's page with **Add WLED output**, **Add Hue entertainment area** or **Add colour lights**. Each output has its own on/off switch and brightness; the box's *Screen sync* switch, brightness, smoothing and snap apply to all of them.
-
-**Screen grid.** The box reports a 6×4 grid of zones. Outputs map onto it with:
-
-* regions (averaged): `all left right top bottom center top_left top_right bottom_left bottom_right`, or `c0-1 r0-3` (columns 0–1, rows 0–3);
-* paths (colours run along the LEDs, WLED only): `top R>L`, `left T>B`, `bottom L>R`, `right B>T`, `row1 L>R`, `col3 T>B`.
-
-**WLED** either as a loop around the room (4 walls) or as custom segments, one per line:
-
-```
-0-29    right B>T     # up the right of the TV
-30-89   top R>L       # across the top
-90-119  left T>B      # down the left
-120-149 center        # solid colour, e.g. a shelf strip
-```
-
-**Hue entertainment area**: lamps follow their position in the Hue app, or override per lamp with `0=left`.
-
-**Colour lights**: any HA light with colour, at a modest rate (default 2 Hz) through its own integration; optionally restored when sync stops.
-
-Upgrading from 0.2 converts the existing WLED and Hue settings into outputs automatically.
-
-## Philips Hue (optional)
-
-Hue lamps can follow the screen too, at about 25 updates/second over the Hue Entertainment API (the same streaming the Hue Sync products use).
-
-1. In the Hue app create an **entertainment area** with the lamps you want. Their left/right and high/low positions choose which part of the screen each follows.
-2. In Home Assistant open this integration → **Configure → Philips Hue Entertainment**, enter the bridge IP, press the bridge's link button and submit, then pick the area.
-3. A **Hue sync** switch appears. While syncing, the bridge locks those lamps to the stream; they return to normal a few seconds after the screen stops.
-
-No extra libraries: the DTLS streaming client is built on `cryptography`, which Home Assistant already ships.
-
-## How it works
-When **Wi-Fi sync** is enabled in the box's app, the box broadcasts its screen
-colours on UDP port 19875 (a 6 × 4 grid). This integration decodes that stream
-inside Home Assistant and sends it to WLED over DDP at 40 fps, mapping the screen
-edges onto an LED loop around the room (front wall = top of screen, side walls =
-screen sides, back wall = bottom).
-
-## Entities
-- Screen sync (switch), Brightness, Smoothing, Snap threshold (numbers)
-- Streaming (binary sensor)
-- Screen colour / left / right (sensors with `rgb_norm` + `brightness` attributes for driving other lights)
-- Update rate (diagnostic)
-
-## Install
-Add this repository as a custom integration, restart Home Assistant, then
-**Settings → Devices & services → Add integration → Sync Box → WLED**.
-
-## Protocol notes
-See `custom_components/syncbox_wled/protocol.py`.
-
-## Development
-```
-pytest            # unit tests (any Python 3.12+)
-# full HA tests need Python 3.14 + pytest-homeassistant-custom-component
-```
+[Changelog](CHANGELOG.md) · [MIT licence](LICENSE)
