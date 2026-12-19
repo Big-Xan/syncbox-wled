@@ -2,7 +2,7 @@
 
 All notable changes. Versions follow the GitHub releases.
 
-## 0.6.1 (unreleased)
+## 0.6.1 (2026-12-19)
 
 * Twinkly: new default mapping, **one light at its place in the room** (the whole tree follows the screen in its
   direction, like a lamp there). Whole-picture and per-LED mappings stay as options.
