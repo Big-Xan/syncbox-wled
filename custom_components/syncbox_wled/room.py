@@ -195,7 +195,7 @@ async def ws_add_output(hass: HomeAssistant, connection, msg: dict) -> None:  # 
         if not info:
             connection.send_error(msg["id"], "cannot_connect", f"No Twinkly answering at {host}")
             return
-        sub = ConfigSubentry(data=MappingProxyType({CONF_HOST: host, "tree_mapping": "screen", "mirror": False,
+        sub = ConfigSubentry(data=MappingProxyType({CONF_HOST: host, "tree_mapping": "light", "mirror": False,
                                                     "tree_height": 2.3}),
                              subentry_type=SUB_TWINKLY, title=info.get("device_name") or host, unique_id=None)
     else:

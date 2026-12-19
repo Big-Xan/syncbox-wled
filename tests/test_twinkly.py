@@ -22,7 +22,7 @@ def test_room_uvs_left_tree_samples_left_of_screen():
 
 
 async def test_render_and_packets(monkeypatch):
-    out = tw.TwinklyOutput("s", "Tree", session=None, host="127.0.0.1")
+    out = tw.TwinklyOutput("s", "Tree", session=None, host="127.0.0.1", mapping="screen")
     out.coords = [{"x": -1, "y": 0, "z": 0}] * 400 + [{"x": 1, "y": 1, "z": 0}] * 400
     out.led_count, out.active = 800, True
     out._token8 = base64.b64decode(base64.b64encode(b"12345678abc"))[:8]
@@ -35,3 +35,13 @@ async def test_render_and_packets(monkeypatch):
     out.update(zones, 6, 4, 1.0, True)
     assert [p[11] for p in sent] == [0, 1, 2]  # 2400 bytes -> 3 fragments of <=900
     assert all(p[:9] == b"\x03" + b"12345678" for p in sent) and len(sent[0]) == 12 + 900
+
+
+def test_light_mapping_whole_tree_one_colour_from_its_place():
+    room = {"width": 5, "depth": 6, "height": 2.6, "tv": {"x": 2.5, "y": 0.1, "angle": 0, "width": 1.7}}
+    zones = [(0, 0, 255) if c < 3 else (255, 0, 0) for r in range(4) for c in range(6)]  # left blue, right red
+    out = tw.TwinklyOutput("s", "Tree", session=None, host="127.0.0.1")
+    out.coords, out.led_count = [{"x": -1, "y": 0, "z": 0}, {"x": 1, "y": 1, "z": 0}], 2
+    out.room = ({"x": 0.3, "y": 1.0, "z": 0.5}, room)  # left side of the room
+    data = out.render(zones, 6, 4, 1.0)
+    assert data[:3] == data[3:6] and data[2] > 200 and data[0] < 50  # both LEDs blue

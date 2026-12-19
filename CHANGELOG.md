@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow the GitHub releases.
 
+## 0.6.1 (unreleased)
+
+* Twinkly: new default mapping, **one light at its place in the room** (the whole tree follows the screen in its
+  direction, like a lamp there). Whole-picture and per-LED mappings stay as options.
+* Twinkly: recovers within seconds when another client (such as Home Assistant's Twinkly integration) takes its
+  login session.
+
 ## 0.6.0 (2026-12-19)
 
 * **Twinkly output**: real-time streaming to Twinkly trees and strings at ~25 fps, using the Twinkly's own 3D LED

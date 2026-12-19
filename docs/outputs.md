@@ -64,7 +64,7 @@ the Twinkly; without a mapping the LEDs are treated as one vertical line.
 
 | Setting | Default | |
 |---|---|---|
-| Mapping | Whole picture | **Whole picture**: the Twinkly becomes a small copy of the screen, left/right across it and top/bottom up it. **Follow its place in the room**: each LED follows the screen in its own direction, like the other lights (subtle for a tree, since it's small compared with the room). |
+| Mapping | One light | **One light at its place in the room**: the whole Twinkly shows one colour, the part of the screen in its direction, like a lamp there. **Whole picture**: the Twinkly becomes a small copy of the screen, left/right across it and top/bottom up it. **Each LED follows its own place**: like the other lights, per LED (subtle for a tree). |
 | Mirror left and right | off | Use if the mapping was scanned from behind |
 | Height | 2.3 m | Used for room mapping |
 

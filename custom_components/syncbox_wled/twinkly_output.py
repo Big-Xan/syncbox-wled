@@ -27,7 +27,7 @@ _LOGGER = logging.getLogger(__name__)
 PORT = 7777
 FPS = 25
 STOP_AFTER = 3.0      # s without screen data before the tree gets its own mode back
-CHECK_EVERY = 20.0    # s between mode checks while streaming
+CHECK_EVERY = 5.0     # s between mode/token checks while streaming (other clients can take the session)
 FRAGMENT = 900        # bytes of LED data per packet
 
 
@@ -49,7 +49,7 @@ class TwinklyApi:
         async with self._session.request(method, f"http://{self.host}/xled/v1/{path}", json=body, headers=headers,
                                          timeout=aiohttp.ClientTimeout(total=5)) as r:
             if r.status == 401 and auth:
-                self.token = None
+                self.token = None  # another client (e.g. HA's Twinkly integration) logged in: next call logs in again
                 raise TwinklyError("not authorised")
             data = await r.json(content_type=None)
         if data.get("code") not in (None, 1000):
@@ -106,7 +106,7 @@ def room_uvs(coords: list[dict], obj: dict, room: dict, height: float, mirror: b
 
 class TwinklyOutput(OutputBase):
     def __init__(self, subentry_id: str, title: str, session: aiohttp.ClientSession, host: str,
-                 mapping: str = "screen", mirror: bool = False, height: float = 2.3) -> None:
+                 mapping: str = "light", mirror: bool = False, height: float = 2.3) -> None:
         super().__init__(subentry_id, title)
         self.api = TwinklyApi(session, host)
         self.host = host
@@ -156,9 +156,16 @@ class TwinklyOutput(OutputBase):
         """Keep real-time mode (the app or HA may have changed it) and the token fresh."""
         self._busy = True
         try:
-            if await self.api.mode() != "rt":
-                await self.api.set_mode("rt")
+            for attempt in (1, 2):
+                try:
+                    if await self.api.mode() != "rt":
+                        await self.api.set_mode("rt")
+                    break
+                except TwinklyError:
+                    if attempt == 2:
+                        raise
             self._token8 = base64.b64decode(self.api.token or "")[:8]
+            self.error = None
         except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             self.error = str(err) or type(err).__name__
         finally:
@@ -190,6 +197,12 @@ class TwinklyOutput(OutputBase):
         return self._uvs
 
     def render(self, zones, cols: int, rows: int, brightness: float) -> bytes:  # noqa: ANN001
+        n = self.led_count or len(self.coords)
+        if self.mapping == "light":  # the whole Twinkly is one light at its place in the room
+            u, v = to_uv(self.room[0], self.room[1]) if self.room else (0.5, 0.5)
+            r, g, b = sample(zones, cols, rows, u, v)
+            px = bytes((min(255, int(r * brightness)), min(255, int(g * brightness)), min(255, int(b * brightness))))
+            return (px + bytes(max(0, self._bpl - 3))) * n
         buf = bytearray()
         pad = bytes(max(0, self._bpl - 3))
         for u, v in self._layout_uvs():

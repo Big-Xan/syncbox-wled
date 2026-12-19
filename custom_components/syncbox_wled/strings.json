@@ -178,8 +178,9 @@
     },
     "tree_mapping": {
       "options": {
+        "light": "One light at its place in the room",
         "screen": "Whole picture on the Twinkly",
-        "room": "Follow its place in the room"
+        "room": "Each LED follows its own place in the room"
       }
     }
   },
