@@ -26,6 +26,11 @@ CONF_RESTORE = "restore"
 SUB_WLED = "wled"
 SUB_HUE = "hue"
 SUB_LIGHT = "light"
+SUB_TWINKLY = "twinkly"
+
+CONF_TREE_MAPPING = "tree_mapping"  # "screen" (whole picture on the tree) or "room"
+CONF_MIRROR = "mirror"
+CONF_TREE_HEIGHT = "tree_height"
 
 DDP_PORT = 4048
 FPS = 40

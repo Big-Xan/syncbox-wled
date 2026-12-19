@@ -19,7 +19,7 @@ from .const import (
     CONF_DIRECTION, CONF_ENTITIES, CONF_HOST, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST,
     CONF_HUE_OVERRIDES, CONF_LED_COUNT, CONF_MODE, CONF_OFFSET, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS,
     CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3, CONF_SIDE_4, CONF_START_CORNER, CONF_TRANSITION, DOMAIN, SUB_HUE,
-    SUB_LIGHT, SUB_WLED, signal_update,
+    SUB_LIGHT, SUB_TWINKLY, SUB_WLED, CONF_MIRROR, CONF_TREE_HEIGHT, CONF_TREE_MAPPING, signal_update,
 )
 from .engine import SyncEngine
 from .hue_output import HueOutput
@@ -73,6 +73,11 @@ def build_output(hass: HomeAssistant, sub: ConfigSubentry):  # noqa: ANN201
     if sub.subentry_type == SUB_LIGHT:
         return LightOutput(hass, sub.subentry_id, sub.title, list(d[CONF_ENTITIES]), d[CONF_REGION],
                            float(d.get(CONF_RATE, 2)), float(d.get(CONF_TRANSITION, 0.5)), bool(d.get(CONF_RESTORE, True)))
+    if sub.subentry_type == SUB_TWINKLY:
+        from .twinkly_output import TwinklyOutput
+        return TwinklyOutput(sub.subentry_id, sub.title, async_get_clientsession(hass), d[CONF_HOST],
+                             d.get(CONF_TREE_MAPPING, "screen"), bool(d.get(CONF_MIRROR, False)),
+                             float(d.get(CONF_TREE_HEIGHT, 2.3)))
     return None
 
 

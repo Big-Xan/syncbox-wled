@@ -115,6 +115,30 @@
       "abort": {
         "reconfigure_successful": "Output updated."
       }
+    },
+    "twinkly": {
+      "entry_type": "Twinkly",
+      "initiate_flow": {
+        "user": "Add Twinkly lights"
+      },
+      "step": {
+        "user": {
+          "title": "Twinkly",
+          "description": "Streams the screen to a Twinkly (tree, curtain, strings) in its real-time mode. Map it in the Twinkly app first so each LED's position is known. While syncing the Twinkly ignores its app; its own effect comes back when the screen stops.",
+          "data": {
+            "host": "Twinkly host or IP",
+            "tree_mapping": "Mapping",
+            "mirror": "Mirror left and right",
+            "tree_height": "Height (for room mapping)"
+          }
+        }
+      },
+      "error": {
+        "cannot_connect": "No Twinkly answering at that address."
+      },
+      "abort": {
+        "reconfigure_successful": "Output updated."
+      }
     }
   },
   "selector": {
@@ -150,6 +174,12 @@
         "top_right": "Top right",
         "bottom_left": "Bottom left",
         "bottom_right": "Bottom right"
+      }
+    },
+    "tree_mapping": {
+      "options": {
+        "screen": "Whole picture on the Twinkly",
+        "room": "Follow its place in the room"
       }
     }
   },

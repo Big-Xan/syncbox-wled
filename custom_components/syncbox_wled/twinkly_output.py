@@ -1,0 +1,230 @@
+"""Twinkly output: the tree's real-time mode, fed over UDP 7777.
+
+Twinkly's local API (firmware 2.x, "L" family): log in with a challenge, switch
+``/xled/v1/led/mode`` to ``rt``, then send frames as UDP packets
+``03 <8-byte token> 00 00 <fragment> <up to 900 bytes of RGB>``. The tree stays in
+real-time mode until told otherwise, so we put its previous mode back when the
+screen stops. LED positions come from the tree's own 3D mapping (made in the
+Twinkly app), so the tree can show the picture: x → left/right, y → height.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import math
+import os
+import socket
+import time
+
+import aiohttp
+
+from .outputs import OutputBase
+from .roommap import sample, to_uv
+
+_LOGGER = logging.getLogger(__name__)
+
+PORT = 7777
+FPS = 25
+STOP_AFTER = 3.0      # s without screen data before the tree gets its own mode back
+CHECK_EVERY = 20.0    # s between mode checks while streaming
+FRAGMENT = 900        # bytes of LED data per packet
+
+
+class TwinklyError(Exception):
+    pass
+
+
+class TwinklyApi:
+    def __init__(self, session: aiohttp.ClientSession, host: str) -> None:
+        self._session = session
+        self.host = host
+        self.token: str | None = None
+        self._expires = 0.0
+
+    async def _req(self, method: str, path: str, body: dict | None = None, auth: bool = True) -> dict:
+        if auth and (self.token is None or time.monotonic() > self._expires):
+            await self.login()
+        headers = {"X-Auth-Token": self.token} if auth and self.token else {}
+        async with self._session.request(method, f"http://{self.host}/xled/v1/{path}", json=body, headers=headers,
+                                         timeout=aiohttp.ClientTimeout(total=5)) as r:
+            if r.status == 401 and auth:
+                self.token = None
+                raise TwinklyError("not authorised")
+            data = await r.json(content_type=None)
+        if data.get("code") not in (None, 1000):
+            raise TwinklyError(f"{path}: code {data.get('code')}")
+        return data
+
+    async def login(self) -> None:
+        challenge = base64.b64encode(os.urandom(32)).decode()
+        res = await self._req("POST", "login", {"challenge": challenge}, auth=False)
+        self.token = res["authentication_token"]
+        self._expires = time.monotonic() + int(res.get("authentication_token_expires_in", 14400)) - 300
+        await self._req("POST", "verify", {"challenge-response": res["challenge-response"]})
+
+    async def gestalt(self) -> dict:
+        return await self._req("GET", "gestalt", auth=False)
+
+    async def layout(self) -> list[dict]:
+        return (await self._req("GET", "led/layout/full")).get("coordinates", [])
+
+    async def mode(self) -> str:
+        return (await self._req("GET", "led/mode"))["mode"]
+
+    async def set_mode(self, mode: str) -> None:
+        await self._req("POST", "led/mode", {"mode": mode})
+
+
+def screen_uvs(coords: list[dict], mirror: bool) -> list[tuple[float, float]]:
+    """Whole picture on the tree: x (-1..1) → left/right, y (0..1, base to top) → bottom/top."""
+    out = []
+    for c in coords:
+        u = min(1.0, max(0.0, (float(c.get("x", 0)) + 1) / 2))
+        out.append((1 - u if mirror else u, min(1.0, max(0.0, 1 - float(c.get("y", 0))))))
+    return out
+
+
+def room_uvs(coords: list[dict], obj: dict, room: dict, height: float, mirror: bool) -> list[tuple[float, float]]:
+    """The tree as a real object in the room: each LED follows the screen in its own direction."""
+    from .roommap import tv_of
+
+    a = math.radians(tv_of(room)["angle"])
+    right = (math.cos(a), -math.sin(a))   # the viewer's right, facing the TV
+    toward = (math.sin(a), math.cos(a))   # from the TV into the room
+    radius = height * 0.3
+    out = []
+    for c in coords:
+        x = -float(c.get("x", 0)) if mirror else float(c.get("x", 0))
+        z = float(c.get("z", 0))
+        p = {"x": obj["x"] + radius * (x * right[0] + z * toward[0]),
+             "y": obj["y"] + radius * (x * right[1] + z * toward[1]),
+             "z": float(obj.get("z", 0)) + height * float(c.get("y", 0))}
+        out.append(to_uv(p, room))
+    return out
+
+
+class TwinklyOutput(OutputBase):
+    def __init__(self, subentry_id: str, title: str, session: aiohttp.ClientSession, host: str,
+                 mapping: str = "screen", mirror: bool = False, height: float = 2.3) -> None:
+        super().__init__(subentry_id, title)
+        self.api = TwinklyApi(session, host)
+        self.host = host
+        self.mapping = mapping
+        self.mirror = mirror
+        self.height = height
+        self.coords: list[dict] = []
+        self.led_count = 0
+        self._bpl = 3
+        self._uvs: list[tuple[float, float]] | None = None
+        self._uv_key = None
+        self._prev_mode: str | None = None
+        self._token8 = b""
+        self._tx: socket.socket | None = None  # opened on first frame
+        self._busy = False
+        self._last_send = self._last_data = self._last_check = 0.0
+        self._retry_after = 0.0
+        self.active = False
+        self.error: str | None = None
+
+    # -------------------------------------------------------------- lifecycle
+    async def _start(self) -> None:
+        self._busy = True
+        try:
+            if not self.coords:
+                g = await self.api.gestalt()
+                self.led_count = int(g["number_of_led"])
+                self._bpl = int(g.get("bytes_per_led", 3))
+                self.coords = await self.api.layout() or [
+                    {"x": 0.0, "y": i / max(1, self.led_count - 1), "z": 0.0} for i in range(self.led_count)]
+            mode = await self.api.mode()
+            if mode != "rt":
+                self._prev_mode = mode
+            await self.api.set_mode("rt")
+            self._token8 = base64.b64decode(self.api.token or "")[:8]
+            self.active, self.error = True, None
+            self._last_check = time.monotonic()
+            _LOGGER.info("Twinkly %s: real-time streaming started (%d LEDs)", self.host, self.led_count)
+        except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError) as err:
+            self.error = str(err) or type(err).__name__
+            self._retry_after = time.monotonic() + 15
+            _LOGGER.warning("Twinkly %s: start failed: %s", self.host, self.error)
+        finally:
+            self._busy = False
+
+    async def _check(self) -> None:
+        """Keep real-time mode (the app or HA may have changed it) and the token fresh."""
+        self._busy = True
+        try:
+            if await self.api.mode() != "rt":
+                await self.api.set_mode("rt")
+            self._token8 = base64.b64decode(self.api.token or "")[:8]
+        except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            self.error = str(err) or type(err).__name__
+        finally:
+            self._busy = False
+
+    async def stop(self) -> None:
+        if not self.active:
+            return
+        self.active = False
+        try:
+            await self.api.set_mode(self._prev_mode or "movie")
+        except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            _LOGGER.debug("Twinkly %s: restoring mode failed: %s", self.host, err)
+
+    def close(self) -> None:
+        if self._tx:
+            self._tx.close()
+
+    # -------------------------------------------------------------- frames
+    def _layout_uvs(self) -> list[tuple[float, float]]:
+        key = (id(self.room), len(self.coords))
+        if self._uvs is None or key != self._uv_key:
+            if self.mapping == "room" and self.room:
+                obj, room = self.room
+                self._uvs = room_uvs(self.coords, obj, room, self.height, self.mirror)
+            else:
+                self._uvs = screen_uvs(self.coords, self.mirror)
+            self._uv_key = key
+        return self._uvs
+
+    def render(self, zones, cols: int, rows: int, brightness: float) -> bytes:  # noqa: ANN001
+        buf = bytearray()
+        pad = bytes(max(0, self._bpl - 3))
+        for u, v in self._layout_uvs():
+            r, g, b = sample(zones, cols, rows, u, v)
+            buf += bytes((min(255, int(r * brightness)), min(255, int(g * brightness)), min(255, int(b * brightness))))
+            buf += pad
+        return bytes(buf)
+
+    def update(self, zones, cols: int, rows: int, brightness: float, live: bool) -> None:  # noqa: ANN001
+        now = time.monotonic()
+        loop = asyncio.get_running_loop()
+        if live:
+            self._last_data = now
+        elif self.active and now - self._last_data > STOP_AFTER:
+            loop.create_task(self.stop())
+            return
+        if not live:
+            return
+        if not self.active:
+            if not self._busy and now >= self._retry_after:
+                loop.create_task(self._start())
+            return
+        if not self._busy and now - self._last_check > CHECK_EVERY:
+            self._last_check = now
+            loop.create_task(self._check())
+        if now - self._last_send < 1 / FPS:
+            return
+        self._last_send = now
+        data = self.render(zones, cols, rows, brightness)
+        if self._tx is None:
+            self._tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self._tx.setblocking(False)
+        try:
+            for i in range(0, len(data), FRAGMENT):
+                self._tx.sendto(b"\x03" + self._token8 + b"\x00\x00" + bytes((i // FRAGMENT,)) + data[i:i + FRAGMENT],
+                                (self.host, PORT))
+        except OSError as err:
+            self.error = str(err)

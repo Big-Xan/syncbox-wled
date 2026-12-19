@@ -13,6 +13,7 @@ WLED strips, Philips Hue lamps and any colour light Home Assistant can control.
   No cloud account, Tuya keys or box changes.
 * **WLED at 40 fps** over DDP, as a loop around the room or custom segments.
 * **Hue Entertainment at ~25 Hz**, the same streaming the Hue Sync products use.
+* **Twinkly** trees and strings in real-time mode, using their 3D LED mapping.
 * **Any other colour light** at a gentler rate, restored when the film stops.
 * **A room layout card**: draw the room, place the TV and the lights, and each light follows the
   part of the screen in its direction.
@@ -35,8 +36,8 @@ Then **Settings → Devices & services → Add integration → Sync Box → WLED
 1. In the box's own app, turn on **Wi-Fi sync**. The box and Home Assistant must be on the same network
    (the colours are a local broadcast).
 2. Add the integration. It shows **Streaming** as soon as the box sends colours.
-3. Add outputs on the integration page: **Add WLED output**, **Add Hue entertainment area** or
-   **Add colour lights**.
+3. Add outputs on the integration page: **Add WLED output**, **Add Hue entertainment area**,
+   **Add Twinkly lights** or **Add colour lights**.
 4. Optional: add the room card to a dashboard and place the lights in your room.
 
 ```yaml

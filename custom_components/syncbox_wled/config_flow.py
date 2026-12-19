@@ -16,7 +16,7 @@ from .const import (
     CONF_DIRECTION, CONF_HOST, CONF_LED_COUNT, CONF_OFFSET, CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3,
     CONF_ENTITIES, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST, CONF_HUE_OVERRIDES,
     CONF_MODE, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS, CONF_SIDE_4, CONF_START_CORNER, CONF_TRANSITION,
-    DOMAIN, SUB_HUE, SUB_LIGHT, SUB_WLED,
+    DOMAIN, SUB_HUE, SUB_LIGHT, SUB_TWINKLY, SUB_WLED, CONF_MIRROR, CONF_TREE_HEIGHT, CONF_TREE_MAPPING,
 )
 from .regions import REGION_PRESETS, LayoutError, parse_segments, region_cells
 from .layout import CORNERS, DIRECTIONS
@@ -65,6 +65,15 @@ def _check(d: dict[str, Any], led_count: int) -> dict[str, str]:
     return {}
 
 
+async def _twinkly_info(hass, host: str) -> dict | None:  # noqa: ANN001
+    from .twinkly_output import TwinklyApi, TwinklyError
+    import aiohttp, asyncio
+    try:
+        return await TwinklyApi(async_get_clientsession(hass), host).gestalt()
+    except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        return None
+
+
 async def _hue_pair(hass, host: str) -> tuple[dict | None, str | None]:
     """Create a Hue app key + entertainment clientkey. Needs the bridge's link button pressed."""
     try:
@@ -108,7 +117,8 @@ class SyncBoxConfigFlow(ConfigFlow, domain=DOMAIN):
     @classmethod
     @callback
     def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
-        return {SUB_WLED: WledSubentryFlow, SUB_HUE: HueSubentryFlow, SUB_LIGHT: LightSubentryFlow}
+        return {SUB_WLED: WledSubentryFlow, SUB_HUE: HueSubentryFlow, SUB_LIGHT: LightSubentryFlow,
+                SUB_TWINKLY: TwinklySubentryFlow}
 
 
 class _OutputFlow(ConfigSubentryFlow):
@@ -277,4 +287,30 @@ class LightSubentryFlow(_OutputFlow):
                 selector.NumberSelectorConfig(min=0, max=3, step=0.1, unit_of_measurement="s",
                                               mode=selector.NumberSelectorMode.SLIDER)),
             vol.Required(CONF_RESTORE, default=cur.get(CONF_RESTORE, True)): bool,
+        }))
+
+
+class TwinklySubentryFlow(_OutputFlow):
+    async def async_step_reconfigure(self, user_input=None) -> SubentryFlowResult:  # noqa: ANN001
+        return await self.async_step_user(user_input)
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = user_input[CONF_HOST].strip()
+            info = await _twinkly_info(self.hass, host)
+            if not info:
+                errors["base"] = "cannot_connect"
+            else:
+                return self._finish(info.get("device_name") or host, {**user_input, CONF_HOST: host})
+        cur = user_input or self._current
+        known = [e.data["host"] for e in self.hass.config_entries.async_entries("twinkly") if e.data.get("host")]
+        return self.async_show_form(step_id="user", errors=errors, data_schema=vol.Schema({
+            vol.Required(CONF_HOST, default=cur.get(CONF_HOST, known[0] if known else "")): str,
+            vol.Required(CONF_TREE_MAPPING, default=cur.get(CONF_TREE_MAPPING, "screen")): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=["screen", "room"], translation_key="tree_mapping")),
+            vol.Required(CONF_MIRROR, default=cur.get(CONF_MIRROR, False)): bool,
+            vol.Required(CONF_TREE_HEIGHT, default=cur.get(CONF_TREE_HEIGHT, 2.3)): selector.NumberSelector(
+                selector.NumberSelectorConfig(min=0.3, max=5, step=0.1, unit_of_measurement="m",
+                                              mode=selector.NumberSelectorMode.BOX)),
         }))

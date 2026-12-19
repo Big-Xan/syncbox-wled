@@ -1,0 +1,37 @@
+"""Twinkly mapping and packets (no network)."""
+import base64
+import socket
+
+import pytest
+
+from custom_components.syncbox_wled import twinkly_output as tw
+
+
+def test_screen_uvs_maps_x_and_height():
+    coords = [{"x": -1, "y": 0, "z": 0}, {"x": 1, "y": 1, "z": 0}, {"x": 0, "y": 0.5, "z": 0}]
+    assert tw.screen_uvs(coords, False) == [(0.0, 1.0), (1.0, 0.0), (0.5, 0.5)]
+    assert tw.screen_uvs(coords, True)[0] == (1.0, 1.0)  # mirrored: left LED shows the right of the screen
+
+
+def test_room_uvs_left_tree_samples_left_of_screen():
+    room = {"width": 5, "depth": 6, "height": 2.6, "tv": {"x": 2.5, "y": 0.1, "angle": 0, "width": 1.7}}
+    tree = {"x": 0.5, "y": 0.8, "z": 0}  # left of the plan = left when facing the TV
+    uvs = tw.room_uvs([{"x": 0, "y": 0.1, "z": 0}, {"x": 0, "y": 0.9, "z": 0}], tree, room, 2.3, False)
+    (u0, v0), (u1, v1) = uvs
+    assert u0 < 0.3 and v1 < v0  # on the left; the top of the tree samples higher on the screen
+
+
+async def test_render_and_packets(monkeypatch):
+    out = tw.TwinklyOutput("s", "Tree", session=None, host="127.0.0.1")
+    out.coords = [{"x": -1, "y": 0, "z": 0}] * 400 + [{"x": 1, "y": 1, "z": 0}] * 400
+    out.led_count, out.active = 800, True
+    out._token8 = base64.b64decode(base64.b64encode(b"12345678abc"))[:8]
+    zones = [(255, 0, 0)] * 24
+    data = out.render(zones, 6, 4, 1.0)
+    assert len(data) == 2400 and data[:3] == bytes((255, 0, 0))
+    sent = []
+    monkeypatch.setattr(out, "_tx", type("S", (), {"sendto": lambda self, b, a: sent.append(b), "close": lambda self: None})())
+    out._last_check = 1e18  # no mode check task in this test
+    out.update(zones, 6, 4, 1.0, True)
+    assert [p[11] for p in sent] == [0, 1, 2]  # 2400 bytes -> 3 fragments of <=900
+    assert all(p[:9] == b"\x03" + b"12345678" for p in sent) and len(sent[0]) == 12 + 900

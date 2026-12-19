@@ -52,6 +52,22 @@ Streams over the Hue **Entertainment API** at about 25 updates a second.
 While streaming, the bridge locks those lamps to the stream; they return to normal a few seconds after it stops.
 The output's Sync switch has `streaming` and `last_error` attributes.
 
+## Twinkly
+
+Trees, curtains and strings from Twinkly (local API, firmware 2.x). The integration switches the Twinkly into
+**real-time mode** while the screen streams, sends every LED's colour about 25 times a second over UDP 7777, and
+puts its previous mode (effect, movie, colour) back a few seconds after the screen stops. While syncing it ignores
+the Twinkly app and Home Assistant's own Twinkly controls.
+
+**Map it first** in the Twinkly app (the camera scan). The integration reads the 3D position of every LED from
+the Twinkly; without a mapping the LEDs are treated as one vertical line.
+
+| Setting | Default | |
+|---|---|---|
+| Mapping | Whole picture | **Whole picture**: the Twinkly becomes a small copy of the screen, left/right across it and top/bottom up it. **Follow its place in the room**: each LED follows the screen in its own direction, like the other lights (subtle for a tree, since it's small compared with the room). |
+| Mirror left and right | off | Use if the mapping was scanned from behind |
+| Height | 2.3 m | Used for room mapping |
+
 ## Colour lights
 
 Any light with colour (RGB, XY or HS) in Home Assistant, from any area. They are updated through their own

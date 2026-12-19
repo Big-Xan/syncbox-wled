@@ -19,7 +19,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import (
     CONF_ENTITIES, CONF_HOST, CONF_LED_COUNT, CONF_MODE, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS,
-    CONF_TRANSITION, DOMAIN, SUB_HUE, SUB_LIGHT, SUB_WLED,
+    CONF_TRANSITION, DOMAIN, SUB_HUE, SUB_LIGHT, SUB_TWINKLY, SUB_WLED,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,6 +57,9 @@ def apply_room(engine, room: dict) -> None:  # noqa: ANN001
         elif isinstance(out, LightOutput):
             pts = [o for o in objs if o.get("kind") == "point"]
             out.room = to_uv(pts[0], room) if pts else None
+        elif getattr(out, "coords", None) is not None:  # Twinkly: keep the placement, LEDs are mapped from it
+            pts = [o for o in objs if o.get("kind") == "point"]
+            out.room = (pts[0], room) if pts else None
 
 
 # --------------------------------------------------------------------------- setup (once per HA)
@@ -111,6 +114,9 @@ async def _describe_outputs(hass: HomeAssistant, entry, room: dict) -> list[dict
         elif sub.subentry_type == SUB_LIGHT:
             item["entities"] = list(sub.data.get(CONF_ENTITIES, []))
             item["suggest"] = [{"kind": "point", "channel": None, "x": w / 2, "y": d / 2, "z": 1.0}]
+        elif sub.subentry_type == SUB_TWINKLY:
+            item["led_count"] = out.led_count or None
+            item["suggest"] = [{"kind": "point", "channel": None, "x": round(w * 0.15, 2), "y": round(d * 0.15, 2), "z": 0.0}]
         outs.append(item)
     return outs
 
@@ -135,10 +141,12 @@ def _candidates(hass: HomeAssistant, entry) -> dict:  # noqa: ANN001
     """Every WLED controller and every colour light in Home Assistant (any area) not already driven by this sync box."""
     from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
-    used_hosts = {s.data.get(CONF_HOST) for s in entry.subentries.values() if s.subentry_type == SUB_WLED}
+    used_hosts = {s.data.get(CONF_HOST) for s in entry.subentries.values() if s.subentry_type in (SUB_WLED, SUB_TWINKLY)}
     used_lights = {e for s in entry.subentries.values() if s.subentry_type == SUB_LIGHT for e in s.data.get(CONF_ENTITIES, [])}
     wled = [{"host": e.data["host"], "title": e.title} for e in hass.config_entries.async_entries("wled")
             if e.data.get("host") and e.data["host"] not in used_hosts]
+    twinkly = [{"host": e.data["host"], "title": e.title} for e in hass.config_entries.async_entries("twinkly")
+               if e.data.get("host") and e.data["host"] not in used_hosts]
     ents, devs, areas = er.async_get(hass), dr.async_get(hass), ar.async_get(hass)
     lights = []
     for st in hass.states.async_all("light"):
@@ -151,12 +159,12 @@ def _candidates(hass: HomeAssistant, entry) -> dict:  # noqa: ANN001
         area = areas.async_get_area(area_id).name if area_id and areas.async_get_area(area_id) else ""
         lights.append({"entity_id": st.entity_id, "name": st.name, "area": area})
     lights.sort(key=lambda x: (x["area"].lower() or "~", x["name"].lower()))
-    return {"wled": wled, "lights": lights}
+    return {"wled": wled, "twinkly": twinkly, "lights": lights}
 
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/room/add_output", vol.Optional("entry_id"): str,
-    vol.Required("kind"): vol.In([SUB_WLED, SUB_LIGHT]),
+    vol.Required("kind"): vol.In([SUB_WLED, SUB_TWINKLY, SUB_LIGHT]),
     vol.Optional("host"): str, vol.Optional("entity_id"): [str],
 })
 @websocket_api.require_admin
@@ -179,6 +187,17 @@ async def ws_add_output(hass: HomeAssistant, connection, msg: dict) -> None:  # 
         sub = ConfigSubentry(data=MappingProxyType({CONF_HOST: host, CONF_LED_COUNT: n, CONF_MODE: "segments",
                                                     CONF_SEGMENTS: f"0-{max(0, n - 1)} all"}),
                              subentry_type=SUB_WLED, title=info.get("name", host), unique_id=None)
+    elif msg["kind"] == SUB_TWINKLY:
+        from .config_flow import _twinkly_info
+
+        host = (msg.get("host") or "").strip()
+        info = await _twinkly_info(hass, host) if host else None
+        if not info:
+            connection.send_error(msg["id"], "cannot_connect", f"No Twinkly answering at {host}")
+            return
+        sub = ConfigSubentry(data=MappingProxyType({CONF_HOST: host, "tree_mapping": "screen", "mirror": False,
+                                                    "tree_height": 2.3}),
+                             subentry_type=SUB_TWINKLY, title=info.get("device_name") or host, unique_id=None)
     else:
         ids = [e for e in msg.get("entity_id") or [] if hass.states.get(e)]
         if not ids:

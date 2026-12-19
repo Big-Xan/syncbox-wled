@@ -2,6 +2,12 @@
 
 All notable changes. Versions follow the GitHub releases.
 
+## 0.6.0 (2026-12-19)
+
+* **Twinkly output**: real-time streaming to Twinkly trees and strings at ~25 fps, using the Twinkly's own 3D LED
+  mapping. Shows the whole picture on the tree, or follows its place in the room. Previous mode restored afterwards.
+* Room card: Twinkly devices in the "Add a light to the sync" picker.
+
 ## 0.5.4 (2026-12-17)
 
 * Passes Home Assistant's hassfest check: manifest key order, no angle brackets in UI text.

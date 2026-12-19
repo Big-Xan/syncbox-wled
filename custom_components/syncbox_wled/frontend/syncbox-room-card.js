@@ -565,10 +565,11 @@ class SyncBoxRoomCard extends HTMLElement {
   }
 
   _drawPalette() {
-    const el = this.shadowRoot.getElementById("palette"), list = this._unplaced(), C = this._cands || { wled: [], lights: [] };
+    const el = this.shadowRoot.getElementById("palette"), list = this._unplaced(), C = Object.assign({ wled: [], twinkly: [], lights: [] }, this._cands || {});
     const addNew = `<div class="lbl" style="margin-top:12px">Add a light to the sync</div>
-      <div class="addrow"><select id="newlight"><option value="">Choose a WLED or colour light…</option>
+      <div class="addrow"><select id="newlight"><option value="">Choose a WLED, Twinkly or colour light…</option>
         ${C.wled.length ? `<optgroup label="WLED controllers">${C.wled.map(w => `<option value="wled|${w.host}">${w.title} (${w.host})</option>`).join("")}</optgroup>` : ""}
+        ${C.twinkly.length ? `<optgroup label="Twinkly">${C.twinkly.map(w => `<option value="twinkly|${w.host}">${w.title} (${w.host})</option>`).join("")}</optgroup>` : ""}
         ${C.lights.length ? `<optgroup label="Colour lights">${C.lights.map(l => `<option value="light|${l.entity_id}">${l.name}${l.area ? " · " + l.area : ""}</option>`).join("")}</optgroup>` : ""}
       </select><button id="addlight">Add</button></div>
       <div class="muted" id="addmsg">${this._addNote || "It's added as an output of the sync box, then placed on the plan. Any colour light in Home Assistant can be added, from any room."}</div>`;
@@ -602,7 +603,7 @@ class SyncBoxRoomCard extends HTMLElement {
       btn.disabled = true; msg.textContent = "Adding…";
       try {
         const res = await this._hass.callWS({ type: "syncbox_wled/room/add_output", entry_id: this._entryId, kind,
-          ...(kind === "wled" ? { host: id } : { entity_id: [id] }) });
+          ...(kind === "light" ? { entity_id: [id] } : { host: id }) });
         // the sync box reloads with the new output; wait for it, keeping any unsaved edits on the plan
         let fresh = null;
         for (let i = 0; i < 20 && !fresh; i++) {

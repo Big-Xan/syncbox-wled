@@ -255,3 +255,24 @@ async def test_diagnostics_redacts_hue_keys(hass):
     diag = await async_get_config_entry_diagnostics(hass, entry)
     text = str(diag)
     assert "secret-app" not in text and "secret-client" not in text and "1.2.3.4" in text
+
+
+async def test_twinkly_output_added_from_card(hass, hass_ws_client):
+    entry = MockConfigEntry(domain=DOMAIN, version=2, unique_id=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client(hass)
+    with patch("custom_components.syncbox_wled.config_flow._twinkly_info",
+               return_value={"device_name": "Twinkly_tree", "number_of_led": 600}):
+        await ws.send_json({"id": 1, "type": "syncbox_wled/room/add_output", "kind": "twinkly", "host": "10.9.9.9"})
+        r = await ws.receive_json()
+    assert r["success"] and r["result"]["title"] == "Twinkly_tree"
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_get_entry(entry.entry_id)
+    out = entry.runtime_data.outputs[0]
+    assert type(out).__name__ == "TwinklyOutput" and out.host == "10.9.9.9" and out.mapping == "screen"
+    await ws.send_json({"id": 2, "type": "syncbox_wled/room/get"})
+    item = (await ws.receive_json())["result"]["outputs"][0]
+    assert item["type"] == "twinkly" and item["suggest"][0]["kind"] == "point"
+    await hass.config_entries.async_unload(entry.entry_id)

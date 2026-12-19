@@ -7,7 +7,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 
-from .const import CONF_HOST, CONF_HUE_HOST, DOMAIN, SUB_HUE, SUB_WLED, signal_update
+from .const import CONF_HOST, CONF_HUE_HOST, DOMAIN, SUB_HUE, SUB_TWINKLY, SUB_WLED, signal_update
 from .engine import SyncEngine
 
 
@@ -45,7 +45,7 @@ class OutputEntity(SyncBoxEntity):
         self.output = self.engine.output(subentry_id)
         self._attr_unique_id = f"{entry.entry_id}_{subentry_id}_{key}"
         url = None
-        if sub.subentry_type == SUB_WLED:
+        if sub.subentry_type in (SUB_WLED, SUB_TWINKLY):
             url = f"http://{sub.data[CONF_HOST]}"
         elif sub.subentry_type == SUB_HUE:
             url = f"https://{sub.data[CONF_HUE_HOST]}"
