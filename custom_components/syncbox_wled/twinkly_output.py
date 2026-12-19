@@ -85,6 +85,12 @@ def screen_uvs(coords: list[dict], mirror: bool) -> list[tuple[float, float]]:
     return out
 
 
+def side_uvs(coords: list[dict], u: float) -> list[tuple[float, float]]:
+    """The screen's edge on the tree's side, top to bottom: tree top = top of that edge, base = bottom."""
+    edge = 0.0 if u < 0.5 else 1.0
+    return [(edge, min(1.0, max(0.0, 1 - float(c.get("y", 0))))) for c in coords]
+
+
 def room_uvs(coords: list[dict], obj: dict, room: dict, height: float, mirror: bool) -> list[tuple[float, float]]:
     """The tree as a real object in the room: each LED follows the screen in its own direction."""
     from .roommap import tv_of
@@ -106,7 +112,7 @@ def room_uvs(coords: list[dict], obj: dict, room: dict, height: float, mirror: b
 
 class TwinklyOutput(OutputBase):
     def __init__(self, subentry_id: str, title: str, session: aiohttp.ClientSession, host: str,
-                 mapping: str = "light", mirror: bool = False, height: float = 2.3) -> None:
+                 mapping: str = "side", mirror: bool = False, height: float = 2.3) -> None:
         super().__init__(subentry_id, title)
         self.api = TwinklyApi(session, host)
         self.host = host
@@ -188,7 +194,10 @@ class TwinklyOutput(OutputBase):
     def _layout_uvs(self) -> list[tuple[float, float]]:
         key = (id(self.room), len(self.coords))
         if self._uvs is None or key != self._uv_key:
-            if self.mapping == "room" and self.room:
+            if self.mapping == "side":
+                u = to_uv(self.room[0], self.room[1])[0] if self.room else 0.0
+                self._uvs = side_uvs(self.coords, u)
+            elif self.mapping == "room" and self.room:
                 obj, room = self.room
                 self._uvs = room_uvs(self.coords, obj, room, self.height, self.mirror)
             else:

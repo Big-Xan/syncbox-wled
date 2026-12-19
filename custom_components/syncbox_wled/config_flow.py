@@ -307,8 +307,8 @@ class TwinklySubentryFlow(_OutputFlow):
         known = [e.data["host"] for e in self.hass.config_entries.async_entries("twinkly") if e.data.get("host")]
         return self.async_show_form(step_id="user", errors=errors, data_schema=vol.Schema({
             vol.Required(CONF_HOST, default=cur.get(CONF_HOST, known[0] if known else "")): str,
-            vol.Required(CONF_TREE_MAPPING, default=cur.get(CONF_TREE_MAPPING, "light")): selector.SelectSelector(
-                selector.SelectSelectorConfig(options=["light", "screen", "room"], translation_key="tree_mapping")),
+            vol.Required(CONF_TREE_MAPPING, default=cur.get(CONF_TREE_MAPPING, "side")): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=["side", "light", "screen", "room"], translation_key="tree_mapping")),
             vol.Required(CONF_MIRROR, default=cur.get(CONF_MIRROR, False)): bool,
             vol.Required(CONF_TREE_HEIGHT, default=cur.get(CONF_TREE_HEIGHT, 2.3)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=0.3, max=5, step=0.1, unit_of_measurement="m",

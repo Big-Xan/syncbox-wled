@@ -178,6 +178,7 @@
     },
     "tree_mapping": {
       "options": {
+        "side": "Screen edge on its side, top to bottom",
         "light": "One light at its place in the room",
         "screen": "Whole picture on the Twinkly",
         "room": "Each LED follows its own place in the room"

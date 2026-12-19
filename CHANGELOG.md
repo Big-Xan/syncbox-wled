@@ -2,6 +2,11 @@
 
 All notable changes. Versions follow the GitHub releases.
 
+## 0.6.2 (unreleased)
+
+* Twinkly: new default mapping, **screen edge on its side, top to bottom**. A tree beside the TV shows that side of
+  the screen in sections from top to bottom.
+
 ## 0.6.1 (2026-12-19)
 
 * Twinkly: new default mapping, **one light at its place in the room** (the whole tree follows the screen in its

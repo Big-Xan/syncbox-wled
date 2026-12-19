@@ -271,7 +271,7 @@ async def test_twinkly_output_added_from_card(hass, hass_ws_client):
     await hass.async_block_till_done()
     entry = hass.config_entries.async_get_entry(entry.entry_id)
     out = entry.runtime_data.outputs[0]
-    assert type(out).__name__ == "TwinklyOutput" and out.host == "10.9.9.9" and out.mapping == "light"
+    assert type(out).__name__ == "TwinklyOutput" and out.host == "10.9.9.9" and out.mapping == "side"
     await ws.send_json({"id": 2, "type": "syncbox_wled/room/get"})
     item = (await ws.receive_json())["result"]["outputs"][0]
     assert item["type"] == "twinkly" and item["suggest"][0]["kind"] == "point"

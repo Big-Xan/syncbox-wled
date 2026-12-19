@@ -40,8 +40,20 @@ async def test_render_and_packets(monkeypatch):
 def test_light_mapping_whole_tree_one_colour_from_its_place():
     room = {"width": 5, "depth": 6, "height": 2.6, "tv": {"x": 2.5, "y": 0.1, "angle": 0, "width": 1.7}}
     zones = [(0, 0, 255) if c < 3 else (255, 0, 0) for r in range(4) for c in range(6)]  # left blue, right red
-    out = tw.TwinklyOutput("s", "Tree", session=None, host="127.0.0.1")
+    out = tw.TwinklyOutput("s", "Tree", session=None, host="127.0.0.1", mapping="light")
     out.coords, out.led_count = [{"x": -1, "y": 0, "z": 0}, {"x": 1, "y": 1, "z": 0}], 2
     out.room = ({"x": 0.3, "y": 1.0, "z": 0.5}, room)  # left side of the room
     data = out.render(zones, 6, 4, 1.0)
     assert data[:3] == data[3:6] and data[2] > 200 and data[0] < 50  # both LEDs blue
+
+
+def test_side_mapping_follows_the_edge_top_to_bottom():
+    room = {"width": 5, "depth": 6, "height": 2.6, "tv": {"x": 2.5, "y": 0.1, "angle": 0, "width": 1.7}}
+    # left column: red at the top, blue at the bottom; everything else green
+    zones = [((255, 0, 0) if r == 0 else (0, 0, 255) if r == 3 else (0, 255, 0)) if c == 0 else (0, 255, 0)
+             for r in range(4) for c in range(6)]
+    out = tw.TwinklyOutput("s", "Tree", session=None, host="127.0.0.1")  # default mapping: side
+    out.coords, out.led_count = [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 1, "z": 0}], 2
+    out.room = ({"x": 0.4, "y": 1.0, "z": 0}, room)  # left of the TV
+    data = out.render(zones, 6, 4, 1.0)
+    assert data[:3] == bytes((0, 0, 255)) and data[3:6] == bytes((255, 0, 0))  # base blue, top red

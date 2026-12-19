@@ -76,7 +76,7 @@ def build_output(hass: HomeAssistant, sub: ConfigSubentry):  # noqa: ANN201
     if sub.subentry_type == SUB_TWINKLY:
         from .twinkly_output import TwinklyOutput
         return TwinklyOutput(sub.subentry_id, sub.title, async_get_clientsession(hass), d[CONF_HOST],
-                             d.get(CONF_TREE_MAPPING, "light"), bool(d.get(CONF_MIRROR, False)),
+                             d.get(CONF_TREE_MAPPING, "side"), bool(d.get(CONF_MIRROR, False)),
                              float(d.get(CONF_TREE_HEIGHT, 2.3)))
     return None
 
