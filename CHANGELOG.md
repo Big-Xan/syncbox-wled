@@ -6,6 +6,9 @@ All notable changes. Versions follow the GitHub releases.
 
 * Fixed lights flickering when two sync boxes are on the same network (#2). The integration now follows one box and
   ignores the others. **Configure** has a new option to choose the box by IP address.
+* Fixed WLED strips longer than 480 LEDs staying dark: frames are now split into several DDP packets (#1, thanks
+  @chelecuche).
+* Fixed Twinkly lights taking 15 seconds to rejoin when another app had logged in to them.
 * Diagnostics list every box heard, with its frame rate.
 
 ## 0.6.2 (2026-12-19)

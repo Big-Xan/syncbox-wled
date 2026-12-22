@@ -42,16 +42,22 @@ class TwinklyApi:
         self.token: str | None = None
         self._expires = 0.0
 
-    async def _req(self, method: str, path: str, body: dict | None = None, auth: bool = True) -> dict:
+    async def _req(self, method: str, path: str, body: dict | None = None, auth: bool = True,
+                   retry: bool = True) -> dict:
         if auth and (self.token is None or time.monotonic() > self._expires):
             await self.login()
         headers = {"X-Auth-Token": self.token} if auth and self.token else {}
         async with self._session.request(method, f"http://{self.host}/xled/v1/{path}", json=body, headers=headers,
                                          timeout=aiohttp.ClientTimeout(total=5)) as r:
             if r.status == 401 and auth:
-                self.token = None  # another client (e.g. HA's Twinkly integration) logged in: next call logs in again
-                raise TwinklyError("not authorised")
-            data = await r.json(content_type=None)
+                self.token = None  # another client (e.g. HA's Twinkly integration) logged in and took the session
+                if not retry:
+                    raise TwinklyError("not authorised")
+                data = None
+            else:
+                data = await r.json(content_type=None)
+        if data is None:  # log in again and repeat the call once
+            return await self._req(method, path, body, retry=False)
         if data.get("code") not in (None, 1000):
             raise TwinklyError(f"{path}: code {data.get('code')}")
         return data
@@ -61,7 +67,7 @@ class TwinklyApi:
         res = await self._req("POST", "login", {"challenge": challenge}, auth=False)
         self.token = res["authentication_token"]
         self._expires = time.monotonic() + int(res.get("authentication_token_expires_in", 14400)) - 300
-        await self._req("POST", "verify", {"challenge-response": res["challenge-response"]})
+        await self._req("POST", "verify", {"challenge-response": res["challenge-response"]}, retry=False)
 
     async def gestalt(self) -> dict:
         return await self._req("GET", "gestalt", auth=False)
@@ -162,14 +168,8 @@ class TwinklyOutput(OutputBase):
         """Keep real-time mode (the app or HA may have changed it) and the token fresh."""
         self._busy = True
         try:
-            for attempt in (1, 2):
-                try:
-                    if await self.api.mode() != "rt":
-                        await self.api.set_mode("rt")
-                    break
-                except TwinklyError:
-                    if attempt == 2:
-                        raise
+            if await self.api.mode() != "rt":
+                await self.api.set_mode("rt")
             self._token8 = base64.b64decode(self.api.token or "")[:8]
             self.error = None
         except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError) as err:

@@ -57,3 +57,59 @@ def test_side_mapping_follows_the_edge_top_to_bottom():
     out.room = ({"x": 0.4, "y": 1.0, "z": 0}, room)  # left of the TV
     data = out.render(zones, 6, 4, 1.0)
     assert data[:3] == bytes((0, 0, 255)) and data[3:6] == bytes((255, 0, 0))  # base blue, top red
+
+
+class _Tree:
+    """Fake Twinkly: only the newest login is valid; ``refuse`` rejects every token."""
+
+    def __init__(self):
+        self.logins, self.valid, self.refuse, self.led_mode = 0, None, False, "movie"
+
+    def request(self, method, url, json=None, headers=None, timeout=None):
+        path, token = url.split("/v1/")[1], (headers or {}).get("X-Auth-Token")
+        status, body = 200, {"code": 1000}
+        if path == "login":
+            self.logins += 1
+            self.valid = f"token{self.logins}xx"
+            body = {"authentication_token": self.valid, "challenge-response": "x", "code": 1000}
+        elif token != self.valid or self.refuse:
+            status = 401
+        elif path == "led/mode" and method == "POST":
+            self.led_mode = json["mode"]
+        elif path == "led/mode":
+            body = {"mode": self.led_mode, "code": 1000}
+
+        class Resp:
+            async def __aenter__(self):
+                self.status = status
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def json(self, content_type=None):
+                return body
+        return Resp()
+
+
+async def test_start_logs_in_again_when_another_client_took_the_session():
+    tree = _Tree()
+    out = tw.TwinklyOutput("s", "Tree", session=tree, host="127.0.0.1")
+    out.coords, out.led_count = [{"x": 0, "y": 0, "z": 0}], 1
+    await out.api.login()
+    tree.valid = "someone-else"
+    await out._start()
+    assert out.active and out.error is None and tree.led_mode == "rt" and tree.logins == 2
+    assert out._prev_mode == "movie"
+    tree.valid = "someone-else"
+    await out._check()
+    assert out.error is None and tree.logins == 3
+
+
+async def test_start_gives_up_when_login_is_always_refused():
+    tree = _Tree()
+    tree.refuse = True
+    out = tw.TwinklyOutput("s", "Tree", session=tree, host="127.0.0.1")
+    out.coords, out.led_count = [{"x": 0, "y": 0, "z": 0}], 1
+    await out._start()
+    assert not out.active and out.error == "not authorised" and tree.logins <= 2
