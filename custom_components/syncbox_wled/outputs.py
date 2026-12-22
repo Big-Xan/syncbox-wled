@@ -59,10 +59,13 @@ class WledOutput(OutputBase):
         if not live:
             return  # WLED falls back to its own effect after its realtime timeout
         data = (self.room or self.mapper).render(zones, cols, rows, brightness)
-        self._seq = self._seq % 15 + 1
-        hdr = struct.pack(">BBBBIH", 0x41, self._seq, 0x01, 0x01, 0, len(data))
         try:
-            self._tx.sendto(hdr + data, (self.host, DDP_PORT))
+            for offset in range(0, len(data), 1440):
+                chunk = data[offset:offset + 1440]
+                self._seq = self._seq % 15 + 1
+                flags = 0x41 if offset + len(chunk) == len(data) else 0x40
+                hdr = struct.pack(">BBBBIH", flags, self._seq, 0x01, 0x01, offset, len(chunk))
+                self._tx.sendto(hdr + chunk, (self.host, DDP_PORT))
         except OSError as err:  # WLED offline, network hiccup
             _LOGGER.debug("DDP send to %s failed: %s", self.host, err)
 
