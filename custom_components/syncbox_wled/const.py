@@ -2,6 +2,7 @@
 DOMAIN = "syncbox_wled"
 
 CONF_HOST = "host"
+CONF_BOX_IP = "box_ip"  # option: follow only this sync box
 CONF_LED_COUNT = "led_count"
 CONF_START_CORNER = "start_corner"
 CONF_DIRECTION = "direction"

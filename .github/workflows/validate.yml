@@ -29,5 +29,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install pytest-homeassistant-custom-component
+      # use the habluetooth version Home Assistant pins; the newest one breaks the test plugin
+      - run: pip install -c "$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).with_name("package_constraints.txt"))')" habluetooth
       - run: python -m pytest -q
       - run: node --check custom_components/syncbox_wled/frontend/syncbox-room-card.js

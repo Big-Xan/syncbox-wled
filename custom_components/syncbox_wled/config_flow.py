@@ -1,19 +1,20 @@
 """Config flow: pick the WLED target, then describe the LED loop."""
 from __future__ import annotations
 
+from ipaddress import IPv4Address
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import (
-    ConfigEntry, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, SubentryFlowResult,
+    ConfigEntry, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, OptionsFlow, SubentryFlowResult,
 )
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import selector
 
 from .const import (
-    CONF_DIRECTION, CONF_HOST, CONF_LED_COUNT, CONF_OFFSET, CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3,
+    CONF_BOX_IP, CONF_DIRECTION, CONF_HOST, CONF_LED_COUNT, CONF_OFFSET, CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3,
     CONF_ENTITIES, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST, CONF_HUE_OVERRIDES,
     CONF_MODE, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS, CONF_SIDE_4, CONF_START_CORNER, CONF_TRANSITION,
     DOMAIN, SUB_HUE, SUB_LIGHT, SUB_TWINKLY, SUB_WLED, CONF_MIRROR, CONF_TREE_HEIGHT, CONF_TREE_MAPPING,
@@ -114,11 +115,38 @@ class SyncBoxConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_create_entry(title="Sync Box", data={})
         return self.async_show_form(step_id="user")
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> SyncBoxOptionsFlow:
+        return SyncBoxOptionsFlow()
+
     @classmethod
     @callback
     def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
         return {SUB_WLED: WledSubentryFlow, SUB_HUE: HueSubentryFlow, SUB_LIGHT: LightSubentryFlow,
                 SUB_TWINKLY: TwinklySubentryFlow}
+
+
+class SyncBoxOptionsFlow(OptionsFlow):
+    """Choose which box to follow when more than one broadcasts on the network."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            ip = (user_input.get(CONF_BOX_IP) or "").strip()
+            try:
+                data = {CONF_BOX_IP: str(IPv4Address(ip))} if ip else {}
+            except ValueError:
+                errors[CONF_BOX_IP] = "bad_ip"
+            else:
+                return self.async_create_entry(data=data)
+        current = (user_input or self.config_entry.options).get(CONF_BOX_IP)
+        engine = getattr(self.config_entry, "runtime_data", None)
+        heard = [s["ip"] for s in engine.sources.describe(0)] if engine else []
+        return self.async_show_form(step_id="init", errors=errors, data_schema=vol.Schema({
+            vol.Optional(CONF_BOX_IP, description={"suggested_value": current}): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=heard, custom_value=True)),
+        }))
 
 
 class _OutputFlow(ConfigSubentryFlow):

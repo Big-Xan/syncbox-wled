@@ -2,6 +2,12 @@
 
 All notable changes. Versions follow the GitHub releases.
 
+## 0.6.3 (unreleased)
+
+* Fixed lights flickering when two sync boxes are on the same network (#2). The integration now follows one box and
+  ignores the others. **Configure** has a new option to choose the box by IP address.
+* Diagnostics list every box heard, with its frame rate.
+
 ## 0.6.2 (2026-12-19)
 
 * Twinkly: new default mapping, **screen edge on its side, top to bottom**. A tree beside the TV shows that side of

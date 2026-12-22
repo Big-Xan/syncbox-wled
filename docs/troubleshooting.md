@@ -9,6 +9,16 @@ and every output's state and last error (Hue keys are removed).
 * Home Assistant must be on the **same subnet/VLAN** as the box. The colours are a broadcast and don't cross routers.
 * Check that something on the network sees it: `sudo tcpdump -ni any udp port 19875` on any Linux host on that subnet.
 
+## Lights flicker, even with the picture paused
+
+More than one sync box may be broadcasting on the network. From 0.6.3 the integration follows only one: the first it
+hears, switching only after that box has been silent for a minute. The log warns when it hears another.
+
+To choose the box yourself, open the integration's **Configure** and set **Sync box IP address**. Give that box a fixed
+address (DHCP reservation) in your router. The diagnostics download lists every box heard, under `boxes`.
+
+On older versions, turn off Wi-Fi sync on the other box or unplug it.
+
 ## The card shows "Configuration error" or an old version
 
 After an update the browser still has the old card. Hard refresh (Ctrl/Cmd + Shift + R). On the companion app,

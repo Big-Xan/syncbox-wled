@@ -16,7 +16,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
-    CONF_DIRECTION, CONF_ENTITIES, CONF_HOST, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST,
+    CONF_BOX_IP, CONF_DIRECTION, CONF_ENTITIES, CONF_HOST, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST,
     CONF_HUE_OVERRIDES, CONF_LED_COUNT, CONF_MODE, CONF_OFFSET, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS,
     CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3, CONF_SIDE_4, CONF_START_CORNER, CONF_TRANSITION, DOMAIN, SUB_HUE,
     SUB_LIGHT, SUB_TWINKLY, SUB_WLED, CONF_MIRROR, CONF_TREE_HEIGHT, CONF_TREE_MAPPING, signal_update,
@@ -107,7 +107,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SyncBoxConfigEntry) -> bool:
-    engine = SyncEngine(lambda: async_dispatcher_send(hass, signal_update(entry.entry_id)))
+    engine = SyncEngine(lambda: async_dispatcher_send(hass, signal_update(entry.entry_id)),
+                        entry.options.get(CONF_BOX_IP))
     for sub in entry.subentries.values():
         try:
             if (out := build_output(hass, sub)) is not None:

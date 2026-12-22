@@ -27,6 +27,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry) -> dict
             "enabled": engine.enabled, "brightness": engine.brightness, "smoothing": engine.smoothing,
             "snap": engine.snap, "streaming": engine.streaming, "rate_per_s": engine.rate,
             "seconds_since_frame": round(time.monotonic() - engine.last_rx, 1) if engine.last_rx else None,
+            "box_ip_setting": engine.sources.box_ip,
+            "boxes": engine.sources.describe(time.monotonic()),
             "grid": [f.cols, f.rows] if f else None,
             "room_objects": len((engine.room or {}).get("objects", [])) if getattr(engine, "room", None) else 0,
             "outputs": [

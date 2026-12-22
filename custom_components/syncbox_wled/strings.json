@@ -10,6 +10,23 @@
       "already_configured": "The sync box is already set up. Add outputs from its page instead."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Which sync box to follow",
+        "description": "Only needed with more than one sync box on the network. Pick a box heard on the network or type its IP address. Leave empty to follow the first box heard.",
+        "data": {
+          "box_ip": "Sync box IP address"
+        },
+        "data_description": {
+          "box_ip": "Give the box a fixed address in your router, otherwise syncing stops if its address changes."
+        }
+      }
+    },
+    "error": {
+      "bad_ip": "Enter an IPv4 address, for example 192.168.1.50."
+    }
+  },
   "config_subentries": {
     "wled": {
       "entry_type": "WLED output",

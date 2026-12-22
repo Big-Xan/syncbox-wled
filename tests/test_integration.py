@@ -276,3 +276,43 @@ async def test_twinkly_output_added_from_card(hass, hass_ws_client):
     item = (await ws.receive_json())["result"]["outputs"][0]
     assert item["type"] == "twinkly" and item["suggest"][0]["kind"] == "point"
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_second_box_does_not_change_the_colours(hass, caplog):
+    from custom_components.syncbox_wled.engine import _Listener
+    from custom_components.syncbox_wled.protocol import Frame
+
+    entry = MockConfigEntry(domain=DOMAIN, version=2, unique_id=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    red, blue = (Frame(6, 4, ((c),) * 24) for c in ((255, 0, 0), (0, 0, 255)))
+
+    def send(frame, ip):
+        with patch("custom_components.syncbox_wled.engine.decode", return_value=frame):
+            _Listener(entry.runtime_data._got_frame).datagram_received(b"", (ip, 19875))
+
+    for _ in range(5):
+        send(red, "10.0.0.1")
+        send(blue, "10.0.0.2")
+        assert entry.runtime_data.frame is red
+    assert caplog.text.count("Another sync box is broadcasting from 10.0.0.2") == 1
+
+    # choose the other box in the options: the entry reloads and follows it
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    bad = await hass.config_entries.options.async_configure(r["flow_id"], {"box_ip": "nope"})
+    assert bad["errors"] == {"box_ip": "bad_ip"}
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {"box_ip": "10.0.0.2"})
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    send(red, "10.0.0.1")
+    assert entry.runtime_data.frame is None
+    send(blue, "10.0.0.2")
+    assert entry.runtime_data.frame is blue
+
+    # clearing it goes back to the first box heard
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(r["flow_id"], {})
+    await hass.async_block_till_done()
+    assert entry.options == {} and entry.runtime_data.sources.box_ip is None
+    await hass.config_entries.async_unload(entry.entry_id)

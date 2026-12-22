@@ -9,25 +9,28 @@ from collections.abc import Callable
 
 from .const import DEFAULT_BRIGHTNESS, DEFAULT_SMOOTHING, DEFAULT_SNAP, FPS, IDLE_TIMEOUT, STATUS_INTERVAL
 from .protocol import PORT, RGB, Frame, average, decode
+from .sources import SourceFilter
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class _Listener(asyncio.DatagramProtocol):
-    def __init__(self, on_frame: Callable[[Frame], None]) -> None:
+    def __init__(self, on_frame: Callable[[Frame, str], None]) -> None:
         self._on_frame = on_frame
 
     def datagram_received(self, data: bytes, addr) -> None:  # noqa: ANN001
         frame = decode(data)
         if frame:
-            self._on_frame(frame)
+            self._on_frame(frame, addr[0])
 
 
 class SyncEngine:
     """One engine per sync box: receives, smooths, and feeds every output."""
 
-    def __init__(self, on_status: Callable[[], None]) -> None:
+    def __init__(self, on_status: Callable[[], None], box_ip: str | None = None) -> None:
         self._on_status = on_status
+        self.sources = SourceFilter(box_ip)
+        self._warned: set[str] = set()
         self.outputs: list = []  # OutputBase instances, one per sub-entry
         self.room: dict | None = None  # placements from the room card
         # user settings (restored by the entities)
@@ -93,9 +96,17 @@ class SyncEngine:
         if self._rx_transport:
             self._rx_transport.close()
 
-    def _got_frame(self, frame: Frame) -> None:
+    def _got_frame(self, frame: Frame, ip: str) -> None:
+        now = time.monotonic()
+        if not self.sources.accept(ip, now):
+            if self.sources.box_ip is None and ip not in self._warned and len(self._warned) < 16:
+                self._warned.add(ip)
+                _LOGGER.warning("Another sync box is broadcasting from %s; following %s and ignoring it. "
+                                "Set the box IP in this integration's options to choose which one to use",
+                                ip, self.sources.current)
+            return
         self.frame = frame
-        self.last_rx = time.monotonic()
+        self.last_rx = now
         self._rx_count += 1
 
     def _smooth(self) -> bool:
@@ -132,6 +143,7 @@ class SyncEngine:
             if start >= next_status:
                 self.rate = self._rx_count / STATUS_INTERVAL
                 self._rx_count = 0
+                self.sources.update_rates(STATUS_INTERVAL)
                 next_status = start + STATUS_INTERVAL
                 self._on_status()
             await asyncio.sleep(max(0.0, period - (time.monotonic() - start)))
