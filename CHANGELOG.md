@@ -2,7 +2,7 @@
 
 All notable changes. Versions follow the GitHub releases.
 
-## 0.6.3 (unreleased)
+## 0.6.3 (2026-12-21)
 
 * Fixed lights flickering when two sync boxes are on the same network (#2). The integration now follows one box and
   ignores the others. **Configure** has a new option to choose the box by IP address.
