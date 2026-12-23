@@ -77,7 +77,7 @@ type: custom:syncbox-room-card
 
 > **Using Hue?** Start in the room card, where opening a layout leaves the lights alone. The device’s
 > **Hue area or layout** selector applies immediately. Switching to another plain area clears live
-> placements. An unsaved plan is kept as **Previous live layout**.
+> placements. Unsaved plans are kept as **Previous live layout**.
 
 The [illustrated room card guide](docs/room-card.md) covers drawing walls, mapping a strip,
 balancing lights and saving a baseline.

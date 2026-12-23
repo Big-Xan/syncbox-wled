@@ -4,7 +4,8 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.exceptions import HomeAssistantError
 
 from .entity import SyncBoxEntity
-from .room import _layout_lock, _layouts, _notify, commit_room, BACKUPS
+from .layout_store import async_load_state
+from .room import _layout_lock, commit_room
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -54,12 +55,12 @@ class HueArea(SyncBoxEntity, SelectEntity, RestoreEntity):
             engine = self.engine
             if engine.trial:
                 raise HomeAssistantError("Finish the layout trial first.")
-            layouts = await _layouts(self.hass, self._entry.entry_id).async_load() or {}
+            state = await async_load_state(self.hass, self._entry.entry_id)
             if option.endswith(" · CUSTOM"):
                 name = option.removesuffix(" · CUSTOM")
-                if name not in layouts or name in BACKUPS:
+                if name not in state["presets"]:
                     raise HomeAssistantError("Choose an existing layout.")
-                room = {**layouts[name], "active_copy": name}
+                room = {**state["presets"][name], "active_copy": name}
             elif option == self.current_option:
                 return  # already here; keep the placements
             else:
@@ -70,8 +71,7 @@ class HueArea(SyncBoxEntity, SelectEntity, RestoreEntity):
                 if sid:
                     room["area_ref"] = sid
             try:
-                await commit_room(self.hass, self._entry, room, layouts)
+                await commit_room(self.hass, self._entry, room, state)
             except ValueError as err:
                 raise HomeAssistantError(str(err)) from err
-            _notify(engine, layouts)
             self.async_write_ha_state()

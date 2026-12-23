@@ -9,7 +9,9 @@ custom_components/syncbox_wled/
   engine.py        receive, smooth and feed every output
   outputs.py       WLED (DDP) and colour-light outputs
   hue_output.py    Hue Entertainment output, hue_stream.py the DTLS client
-  room.py          room storage, websocket API, card registration
+  room.py          websocket API, trials and applying a room, card registration
+  layout_store.py  one verified file per box: live room, presets and recovery copies
+  repairs.py       asks before using a box's new address
   select.py        active Hue area and saved layout selector
   discovery.py     WLED controller names from the Home Assistant registry
   switch.py        sync switches, optional TV links and relative brightness

@@ -116,14 +116,12 @@ test("matching names overwrite only after confirmation, even from a different dr
     mixFold: { querySelector: () => ({}) } };
   Object.assign(c, {
     _title: "Den", _entryId: "box-a", _room: {objects: [], area_ref: "hue", area_config: "cfg"},
-    _names: ["Movie", "Weekend", "Before first edit"], _outputs: [], _layoutName: "Movie",
+    _names: ["Movie", "Weekend"], _outputs: [], _layoutName: "Movie",
     _libraryRevision: 3, _revision: 6, _edited: true, _dirty: true, _layoutOptions() {},
     shadowRoot: { getElementById: id => fields[id] },
     _hass: { callWS: async msg => { calls.push(msg); return {revision: 4}; } }
   });
   context.confirm = msg => { dialogs.push(msg); return false; };
-  await c._save("Before first edit");
-  assert.equal(dialogs.length, 0);
   await c._save("Movie", false, ["Film"]);
   assert.match(dialogs[0], /“Movie” in Den/);
   assert.equal(calls.length, 0);
@@ -153,7 +151,7 @@ test("Try uses the visible unedited room and asks before temporary output", asyn
     const c = new SyncBoxRoomCard(), calls = [];
     const fields = {layouts: {value:"Another"}, status:{}, trialHint:{}};
     Object.assign(c, {
-      _entryId:"box", _room:{objects:[], width:5}, _layoutName:"", _dirty:false, _outputs:[],
+      _entryId:"box", _room:{objects:[], width:5}, _layoutName:"", _names:[], _dirty:false, _outputs:[],
       shadowRoot:{getElementById:id=>fields[id]}, _showTrial() {},
       _hass:{callWS: async command=>{
         calls.push(command);
@@ -202,28 +200,114 @@ test("advanced settings follow HA and ignore events from the previous box", asyn
   assert.equal(writes.length,1);
 });
 
-test("Apply asks before replacing a live layout that changed elsewhere", async () => {
+const liveCard = (over = {}) => {
+  const fields = {status:{}, layoutMsg:{}, trialHint:{}, save:{}, naming:{}, layoutName:{}, workspace:{},
+    mixFold:{querySelector: () => ({})}};
+  const c = Object.assign(new SyncBoxRoomCard(), {
+    _entryId:"box", _room:{objects:[], width:5}, _layoutName:"", _outputs:[], _names:[], _backups:[], _tags:{}, _drafts:new Map(),
+    _libraryRevision:"p1", _liveRevision:"l1", _edited:true, _dirty:true,
+    _layoutOptions() {}, _drawAll() {}, _build() {}, _showTrial() {}, _loadDraft(room) { this._room = room; },
+    shadowRoot:{getElementById:id=>fields[id]}
+  }, over);
+  return {c, fields};
+};
+
+test("Apply asks before replacing a newer live layout, and only covers the version asked about", async () => {
   for (const trial of [false, true]) {
-    const c = new SyncBoxRoomCard(), calls = [], fields = {status:{}, layoutMsg:{}, trialHint:{}, save:{}, naming:{}, layoutName:{}};
-    Object.assign(c, {
-      _entryId:"box", _room:{objects:[]}, _layoutName:"", _outputs:[], _names:[], _liveRevision:5, _edited:true, _dirty:true,
-      _layoutOptions() {}, _showTrial() {}, shadowRoot:{getElementById:id=>fields[id]},
-      _hass:{callWS: async command=>{
-        calls.push(command);
-        if ("live_revision" in command) throw {code:"live_changed"};
-        return trial ? {token:"t", seconds:30, mode:"live"} : {revision:9, live_revision:8};
-      }}
-    });
-    context.confirm = () => false;
-    await c._save(null, trial);
+    let live, calls;
+    const {c, fields} = liveCard();
+    c._hass = {callWS: async m => {
+      if (m.type.endsWith("/layout")) return {live_revision:live};
+      calls.push(structuredClone(m));
+      if (m.live_revision !== live) throw {code:"live_changed"};
+      return trial ? {token:"t", seconds:30, mode:"live"} : {revision:"p9", live_revision:"l9"};
+    }};
+    const attempt = answer => { live = "l2"; calls = []; context.confirm = answer; return c._save(null, trial); };
+    await attempt(() => false);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].live_revision, 5);
+    assert.equal(calls[0].live_revision, "l1");
     assert.ok(c._dirty && c._edited && !c._trial);
-    context.confirm = () => true;
-    await c._save(null, trial);
-    assert.equal(calls.length, 3);
-    assert.ok(!("live_revision" in calls[2]));
+    await attempt(() => { live = "l3"; return true; });  // changed again while the question was open
+    assert.deepEqual(calls.map(m => m.live_revision), ["l1", "l2"]);
+    assert.match((trial ? fields.trialHint : fields.status).textContent, /changed again/);
+    assert.ok(c._dirty && c._edited && !c._trial);
+    await attempt(() => true);
+    assert.deepEqual(calls.map(m => m.live_revision), ["l1", "l2"]);
     if (trial) assert.equal(c._trial, "t");
-    else assert.equal(c._liveRevision, 8);
+    else assert.equal(c._liveRevision, "l9");
+    assert.equal(c._libraryRevision, "p1");  // applying says nothing about the presets
+    assert.equal(fields.workspace.inert, false);
+  }
+});
+
+test("a rainbow retry stays tied to the confirmed live layout", async () => {
+  const {c} = liveCard(), calls = [];
+  c._hass = {callWS: async m => {
+    if (m.type.endsWith("/layout")) return {live_revision:"l2"};
+    calls.push(structuredClone(m));
+    if (m.live_revision !== "l2") throw {code:"live_changed"};
+    if (!m.trial_mode) throw {code:"no_frames"};
+    return {token:"t", seconds:30, mode:"rainbow"};
+  }};
+  context.confirm = () => true;
+  await c._save(null, true);
+  assert.deepEqual(calls.map(m => [m.live_revision, m.trial_mode]), [["l1", undefined], ["l2", undefined], ["l2", "rainbow"]]);
+  assert.equal(c._trial, "t");
+});
+
+test("a late answer never replaces newer work", async () => {
+  const {c, fields} = liveCard({_edited:false, _dirty:false});
+  let answer;
+  c._hass = {callWS: () => new Promise(done => { answer = done; })};
+  fields.layouts = {value:""};
+  const opening = c._readLayout("preview", "Gaming");
+  assert.equal(fields.workspace.inert, true);
+  await c._readLayout("preview", "Movie");  // ignored while the first is loading
+  c._room.width = 8;
+  c._changed();
+  answer({room:{objects:[], width:5}, layouts:["Gaming"], revision:"p2", live_revision:"l2"});
+  await opening;
+  assert.equal(c._room.width, 8);
+  assert.ok(c._edited);
+  assert.deepEqual([c._layoutName, c._libraryRevision, c._liveRevision], ["", "p1", "l1"]);
+  assert.match(fields.layoutMsg.textContent, /“Gaming” was not opened/);
+  assert.equal(fields.workspace.inert, false);
+});
+
+test("an unreadable Hue area leaves the drawing and its versions alone", async () => {
+  const {c, fields} = liveCard({_edited:false, _dirty:false});
+  c._hass = {callWS: async () => ({room:{objects:[]}, outputs:[{id:"hue", type:"hue"}], revision:"p2", live_revision:"l2"})};
+  await c._readLayout("preview", "@area:hue");
+  assert.match(fields.layoutMsg.textContent, /Can’t read this Hue area/);
+  assert.deepEqual([c._room.width, c._libraryRevision, c._liveRevision, c._outputs.length], [5, "p1", "l1", 0]);
+});
+
+test("Keep marks only what was tried as saved", async () => {
+  for (const [later, keepFails] of [[false, false], [true, false], [false, true]]) {
+    const {c, fields} = liveCard();
+    c._hass = {callWS: async m => {
+      if (!m.type.endsWith("/trial")) return {token:"t", seconds:30, mode:"live"};
+      if (keepFails) throw {code:"home_assistant_error", message:"could not save"};
+      return {layouts:[], tags:{}, backups:[], revision:"p2", live_revision:"l2"};
+    }};
+    await c._save(null, true);
+    if (later) { c._room.width = 11; c._changed(); }
+    await c._finishTrial(true);
+    assert.equal(c._trial, null);
+    assert.equal(c._edited, later || keepFails);
+    assert.equal(c._dirty, later || keepFails);
+    assert.equal(c._liveRevision, keepFails ? "l1" : "l2");
+    assert.equal(c._libraryRevision, "p1");
+    if (keepFails) assert.match(fields.layoutMsg.textContent, /Not kept.*still here/);
+    else assert.equal(fields.save.disabled, !later);
+  }
+});
+
+test("saving a new preset does not make an outdated card look current", async () => {
+  for (const stale of [true, false]) {
+    const {c} = liveCard();
+    c._hass = {callWS: async () => ({layouts:["New"], stale, revision:"p2", live_revision:"l1"})};
+    await c._save("New");
+    assert.equal(c._libraryRevision, stale ? "p1" : "p2");
   }
 });

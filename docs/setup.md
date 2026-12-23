@@ -21,8 +21,9 @@ another VLAN, either move one of them or forward UDP 19875 broadcasts between th
 See [Install](../README.md#install). Then **Settings → Devices & services → Add integration → Sync Box → WLED**.
 Give each box a name, such as **Den** or **Loft**. For one box you can leave the address blank.
 With more than one box on the network, reserve a different IPv4 address for each box in your router.
-If you cannot, turn on **Follow this box if its address changes** under **Configure**. After a minute of silence
-it moves to a new address, but only if exactly one unassigned box is broadcasting and no other configured box is silent.
+If an address changes anyway, Home Assistant shows a notice under **Settings → Repairs** once the box has been
+silent for a minute and an unassigned one is broadcasting. Confirm the new address there. The broadcast doesn't say
+which box it comes from, so the integration never switches by itself.
 Open **Configure** on the first entry and select or enter its address before using **Add device** for the second.
 Each entry accepts frames only from its assigned IP. Use separate outputs for each box to avoid competing streams.
 

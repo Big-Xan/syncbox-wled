@@ -28,8 +28,19 @@ If several boxes are broadcasting, reserve a different IP address for each. Set 
 
 ## Sync stopped after the box got a new address
 
-Open **Configure** on the box’s entry and pick the address it uses now. To avoid it next time, reserve the
-address in your router or turn on [Follow this box if its address changes](setup.md#2-install-and-add-the-integration).
+Check **Settings → Repairs** for a notice about the box and confirm its new address. If there is none, open
+**Configure** on the box’s entry and pick the address it uses now. Reserve the address in your router to avoid this.
+
+## “Could not save the change”
+
+Home Assistant could not write the layout file. Your lights and saved layouts are unchanged, and the drawing is still
+on screen. Check free disk space and the Home Assistant log, then try again.
+
+## Going back to an earlier version
+
+Versions up to 0.6.4 beta 8 kept layouts in other files. This version leaves those as they were at the upgrade, so an
+older version shows the layouts from that moment. Changes made there after your first save in this version are not
+picked up again when you return.
 
 ## The rainbow stays still
 

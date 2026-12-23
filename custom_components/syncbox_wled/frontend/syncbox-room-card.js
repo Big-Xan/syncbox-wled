@@ -341,7 +341,8 @@ function singleColour(Z,cells,mode) {
   return values.reduce((a,b)=>score(a)>=score(b)?a:b);
 }
 
-const BACKUPS = ["Before first edit", "Previous live layout"];   // kept by the integration, read-only here
+// Recovery copies are not presets. The key is longer than any preset name may be, so the two never mix.
+const BACKUP = "@backup:"+"-".repeat(48)+":";
 
 class SyncBoxRoomCard extends HTMLElement {
   setConfig(config) {
@@ -432,14 +433,13 @@ class SyncBoxRoomCard extends HTMLElement {
       this._title = (this._viewEntry ? res.title : this._config.title) || res.title || "Room layout";
       this._activeArea=res.area;
       // Live notifications can advance _revision while the list on screen is stale.
-      this._revision=this._libraryRevision=res.revision;
+      this._libraryRevision=res.revision;
       this._liveRevision=res.live_revision;
       this._numbers=res.numbers || {};
       this._trial=null;
       this._identify=false;
       this._stepIndex=null;
-      this._names = res.layouts || [];
-      this._tags = res.tags || {};
+      this._readLists(res);
       this._layoutName = this._names.includes(res.room.active_copy) ? res.room.active_copy : "";
       this._edited = false;
       this._outputs = res.outputs;
@@ -456,8 +456,34 @@ class SyncBoxRoomCard extends HTMLElement {
       for (const obj of this._room.objects) this._loadPlan(obj);
     } catch (e) {
       if (request !== this._request) return;
-      this.shadowRoot.querySelector(".wrap").innerHTML = `<div class="msg err">Couldn't load the Sync Box room: ${escapeText(e.message || e)}</div>`;
+      this.shadowRoot.querySelector(".wrap").innerHTML = `<div class="msg err" role="alert">Couldn't load the Sync Box room: ${escapeText(e.message || e)}<br><button id="retry">Try again</button></div>`;
+      this.shadowRoot.getElementById("retry").onclick=()=>this._init();
     }
+  }
+
+  /** Lists and versions sent with every response. _revision and _liveSeen only track what was announced. */
+  _readLists(result) {
+    this._names=result.layouts || this._names || [];
+    this._tags=result.tags || this._tags || {};
+    this._backups=result.backups || this._backups || [];
+    this._revision=result.revision;
+    this._liveSeen=result.live_revision;
+  }
+
+  /** Lock the card while a request is out, so its answer can't land on top of newer work. */
+  _setBusy(busy) {
+    const box=this.shadowRoot.getElementById("workspace");
+    if(busy) this._focused=this.shadowRoot.activeElement;
+    this._saving=busy;
+    if(!box) return;
+    box.inert=busy || !!this._trialOn;
+    box.ariaBusy=String(busy);
+    if(!busy && !box.inert && this._focused?.isConnected && !this.shadowRoot.activeElement) this._focused.focus({preventScroll:true});
+  }
+
+  _layoutTitle(key) {
+    if(key.startsWith(BACKUP)) return this._backups.find(b=>BACKUP+b.id===key)?.title || "Backup";
+    return key.startsWith("@area:") ? this._out(key.slice(6))?.title || "Hue area" : key || "Live layout";
   }
 
   _loadDraft(room) {
@@ -518,12 +544,11 @@ class SyncBoxRoomCard extends HTMLElement {
           }
         }
         this._showTrial(m.trial);
-        if(m.revision!=null && m.revision!==this._revision && !this._saving && !this._trial && !this._dirty && !this._drawing && !this._drafts.size && this.shadowRoot.getElementById("naming")?.hidden) {
-          this._revision=m.revision;
+        if((m.revision!==this._revision || m.live_revision!==this._liveSeen) && !this._saving && !this._trial && !this._dirty && !this._drawing && !this._drafts.size && this.shadowRoot.getElementById("naming")?.hidden) {
           this._unsubscribe(); this._init();
           return;
         }
-        this._revision=m.revision;
+        this._revision=m.revision; this._liveSeen=m.live_revision;
         this._paintColours(); },
         { type: "syncbox_wled/room/live", entry_id: this._entryId, colours: this._liveColours });
       if (request !== this._subscription) unsubscribe();
@@ -965,7 +990,7 @@ class SyncBoxRoomCard extends HTMLElement {
   _openName(name=""){
     const $=id=>this.shadowRoot.getElementById(id);
     const selected=$("layouts").value;
-    const current=this._names.includes(selected) && !BACKUPS.includes(selected) ? selected : "";
+    const current=this._names.includes(selected) ? selected : "";
     this._tagName=name;
     $("library").hidden=true;
     $("layouts").setAttribute("aria-expanded","false");
@@ -980,12 +1005,9 @@ class SyncBoxRoomCard extends HTMLElement {
       const match=this._matchingName($("layoutName").value);
       const key=match||this._layoutName;
       if(!tagsEdited) $("tags").value=(Object.hasOwn(this._tags,key)?this._tags[key]:[]).join(", ");
-      const backup=BACKUPS.includes(match);
       const button=$("naming").querySelector("button");
-      button.disabled=backup;
-      button.textContent=name?"Save tags":match&&!backup?"Overwrite preset…":"Save this layout";
+      button.textContent=name?"Save tags":match?"Overwrite preset…":"Save this layout";
       $("copyHint").textContent=name ? "Use up to five tags, separated by commas." :
-        backup ? "This recovery copy is protected. Enter a different name." :
         (match ? `Confirm to overwrite “${match}” with the drawing on screen, or enter a new name to keep both. ` :
           "Save the drawing and brightness settings. Use an existing name to overwrite a preset after confirmation. ") +
         "Your lights stay as they are." + (linked ? " Configured strips follow future changes to the WLED output." : "");
@@ -998,11 +1020,13 @@ class SyncBoxRoomCard extends HTMLElement {
   _layoutOptions() {
     const $=id=>this.shadowRoot.getElementById(id), select=$("layouts");
     const items=[{key:"",title:"Live layout",type:"Live"},
-      ...this._names.map(key=>({key,title:key,type:BACKUPS.includes(key)?"Backup":"Custom"})),
+      ...this._backups.map(b=>({key:BACKUP+b.id,title:b.title,type:"Backup",when:b.saved && b.id!=="first" ?
+        new Date(b.saved).toLocaleString(this._hass.language,{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"}) : ""})),
+      ...this._names.map(key=>({key,title:key,type:"Custom"})),
       ...this._outputs.filter(o=>o.type==="hue").map(o=>({key:"@area:"+o.id,title:o.title,type:"Hue"}))];
     const badges=item=>`<span class="optionName">${escapeText(item.title)}</span>
         <span class="badge ${item.type}">${item.type==="Hue"?"HUE REFERENCE":item.type.toUpperCase()}</span>`+
-        (Object.hasOwn(this._tags,item.key)?this._tags[item.key]:[]).map(t=>`<span class="badge">${escapeText(t)}</span>`).join("");
+        (item.when?[item.when]:Object.hasOwn(this._tags,item.key)?this._tags[item.key]:[]).map(t=>`<span class="badge">${escapeText(t)}</span>`).join("");
     const open=value=>{
       $("library").hidden=!value;
       select.setAttribute("aria-expanded",String(value));
@@ -1059,19 +1083,24 @@ class SyncBoxRoomCard extends HTMLElement {
     const name=target??$("layouts").value, entry=this._entryId;
     if(this._saving || this._drawing) return;
     if(action==="delete") {
-      if(!name || !this._names.includes(name) || BACKUPS.includes(name) || this._libraryRevision==null) return;
+      if(!name || !this._names.includes(name)) return;
       const box=$("boxPicker")?.selectedOptions[0]?.text || this._title;
       if(!confirm(`Delete preset “${name}” from ${box}? Its saved layout and tags will be lost. The drawing on screen and your lights won’t change.`)) return;
-    } else if(action==="preview" && (this._edited || this._drafts.size) && !confirm(`Open “${name.startsWith("@area:")?this._out(name.slice(6))?.title:name||"Live layout"}” and discard your unsaved edits? Cancel to keep editing.`)) return;
-    this._saving=true;
+    } else if(action==="preview" && (this._edited || this._drafts.size) && !confirm(`Open “${this._layoutTitle(name)}” and discard your unsaved edits? Cancel to keep editing.`)) return;
+    this._setBusy(true);
+    const edits=this._edits;
     try {
       const hue=name.startsWith("@area:") ? name.slice(6) : null;
-      const result=await this._hass.callWS({type:"syncbox_wled/room/layout",entry_id:entry,name:hue?"":name,action,tags,
+      const result=await this._hass.callWS({type:"syncbox_wled/room/layout",entry_id:entry,action,tags,
+        ...(name.startsWith(BACKUP) ? {backup:name.slice(BACKUP.length)} : {name:hue?"":name}),
         ...(action!=="preview" ? {preview_revision:this._libraryRevision} : {})});
       if(entry!==this._entryId) return;
-      this._names=result.layouts;
-      this._tags=result.tags||this._tags;
-      this._revision=this._libraryRevision=result.revision;
+      // Check the whole answer before any of it replaces what is on screen.
+      const outputs=result.outputs || this._outputs;
+      if(hue && !outputs.find(o=>o.id===hue)?.channels?.length) throw Error("Can’t read this Hue area. Check the bridge and try again.");
+      if(action==="preview" && edits!==this._edits) throw Error(`“${this._layoutTitle(name)}” was not opened because the drawing changed while it was loading.`);
+      this._readLists(result);
+      this._libraryRevision=result.revision;
       if(action==="preview") this._liveRevision=result.live_revision;
       if(action==="tags"){
         this._layoutOptions(); $("naming").hidden=true;
@@ -1089,9 +1118,8 @@ class SyncBoxRoomCard extends HTMLElement {
         if(this._edited) $("status").textContent="Unsaved changes";
         return;
       }
-      this._outputs=result.outputs || this._outputs;
+      this._outputs=outputs;
       this._activeArea=result.area || this._live?.area;
-      if(hue && !this._out(hue)?.channels?.length) throw Error("Can’t read this Hue area. Check the bridge and try again.");
       this._layoutName=name;
       if(hue) {
         const base=structuredClone(result.room);
@@ -1103,15 +1131,16 @@ class SyncBoxRoomCard extends HTMLElement {
       this._edited=false;
       this._build();
       for(const obj of this._room.objects) this._loadPlan(obj);
-      $("layoutMsg").textContent=hue ? "Using Hue positions and configured colours. Choose Save this layout to keep your changes." : name ? `Previewing “${name}”. Your lights haven’t changed.` : "Showing the live layout.";
+      $("layoutMsg").textContent=hue ? "Using Hue positions and configured colours. Choose Save this layout to keep your changes." : name ? `Previewing “${this._layoutTitle(name)}”. Your lights haven’t changed.` : "Showing the live layout.";
       if (name) $("status").textContent="Preview only";
     } catch(err) {
       $("layoutMsg").textContent=err.message||String(err);
-    } finally { this._saving=false; }
+    } finally { this._setBusy(false); }
   }
 
   _changed(redraw = true) {
     this._dirty = this._edited = true;
+    this._edits=(this._edits||0)+1;
     this.shadowRoot.getElementById("layoutMsg").textContent="";
     const b = this.shadowRoot.getElementById("save");
     b.disabled = false;
@@ -1141,10 +1170,6 @@ class SyncBoxRoomCard extends HTMLElement {
       const replace=asName && this._matchingName(asName);
       if(replace){
         asName=replace;
-        if(BACKUPS.includes(asName) || this._libraryRevision==null){
-          fail("This copy cannot be overwritten. Enter a new name.");
-          return;
-        }
         const box=this.shadowRoot.getElementById("boxPicker")?.selectedOptions[0]?.text || this._title;
         if(!confirm(`Overwrite preset “${asName}” in ${box} with the drawing on screen? The previous version will be lost. Your lights won’t change.`)) return;
       }
@@ -1156,20 +1181,26 @@ class SyncBoxRoomCard extends HTMLElement {
         payload.area_ref=source.id;
         payload.area_config=source.area;
       }
-      this._saving=true;
+      this._setBusy(true);
       const entry=this._entryId;
       const command={type:"syncbox_wled/room/save",entry_id:entry,room:payload,trial,
-        ...(replace ? {replace_name:asName,preview_revision:this._libraryRevision} : {}),
-        ...(!asName && !this._edited && this._layoutName ? {source_name:this._layoutName} : {}),
+        ...(this._libraryRevision!=null ? {preview_revision:this._libraryRevision} : {}),
+        ...(replace ? {replace_name:asName} : {}),
+        ...(!asName && !this._edited && this._names.includes(this._layoutName) ? {source_name:this._layoutName} : {}),
         ...(asName!==null ? {as_name:asName} : this._liveRevision!=null ? {live_revision:this._liveRevision} : {})};
+      let asked=false;
       const send=async extra=>{
         try { return await this._hass.callWS({...command,...extra}); }
         catch(err){
           if(err.code!=="live_changed" || entry!==this._entryId) throw err;
+          if(asked) throw Error("The live layout changed again. Nothing was sent. Open Live layout to see it, or save your drawing under a new name.");
+          asked=true;
+          // Fetched before asking: the answer covers this version and no later one.
+          const newer=await this._hass.callWS({type:"syncbox_wled/room/layout",entry_id:entry,name:"",action:"preview"});
           if(!confirm("The live layout was changed somewhere else after you opened this one. "+
-            (trial ? "Try your drawing anyway? The newer layout returns afterwards." :
+            (trial ? "Try your drawing anyway? The newer layout returns afterwards unless you choose Keep changes." :
               "Replace it with your drawing? The newer layout stays in the list."))) return null;
-          delete command.live_revision;
+          command.live_revision=newer.live_revision;
           return send(extra);
         }
       };
@@ -1191,13 +1222,13 @@ class SyncBoxRoomCard extends HTMLElement {
       const $=id=>this.shadowRoot.getElementById(id);
       if(trial){
         this._trial=result.token;
+        this._trialDraft=snapshot;
         this._trialMode=result.mode;
         this._showTrial(result.seconds);
         return;
       }
-      this._revision=this._libraryRevision=result.revision;
-      this._names=result.layouts || this._names;
-      this._tags=result.tags||this._tags;
+      this._readLists(result);
+      if(asName!==null && !result.stale) this._libraryRevision=result.revision;
       this._layoutName=asName || (!this._edited && this._names.includes(this._layoutName) ? this._layoutName : "");
       this._layoutOptions();
       $("naming").hidden=true;
@@ -1216,7 +1247,7 @@ class SyncBoxRoomCard extends HTMLElement {
       $("save").disabled=true;
       st.textContent = "Saved";
     } catch (e) { fail((trial?"Couldn’t try this layout. ":"Save failed. ")+(e.message || e)); }
-    finally { this._saving=false; }
+    finally { this._setBusy(false); }
   }
 
   _drawAll() {
@@ -1228,7 +1259,8 @@ class SyncBoxRoomCard extends HTMLElement {
     if(seconds==null) return;
     const $=id=>this.shadowRoot.getElementById(id);
     if(!$("trialBar")) return;
-    $("workspace").inert=seconds>0;
+    this._trialOn=seconds>0;
+    $("workspace").inert=this._trialOn || !!this._saving;
     $("trialBar").hidden=!seconds;
     $("trialClock").textContent=(this._trial && this._trialMode==="rainbow"?"Rainbow · ":"")+`Restoring in ${seconds}s`;
     $("keep").hidden=$("undoTrial").hidden=!this._trial;
@@ -1240,27 +1272,32 @@ class SyncBoxRoomCard extends HTMLElement {
 
   async _finishTrial(keep){
     if(!this._trial || this._saving) return;
-    this._saving=true;
+    this._setBusy(true);
+    const msg=text=>{this.shadowRoot.getElementById("layoutMsg").textContent=text};
     try {
       const result=await this._hass.callWS({type:"syncbox_wled/room/trial",entry_id:this._entryId,token:this._trial,keep});
       this._trial=null;
       this._showTrial(0);
       if(keep){
-        if(this._edited) this._layoutName="";
-        if(result?.revision!=null) {
-          this._revision=this._libraryRevision=result.revision;
-          this._liveRevision=result.live_revision;
-          this._names=result.layouts;
-          this._tags=result.tags;
-        }
+        this._readLists(result);
+        this._liveRevision=result.live_revision;
+        // Only what was tried is live now. Anything changed since is still unsaved.
+        const same=this._trialDraft===JSON.stringify(this._room);
+        if(this._edited || !same || !this._names.includes(this._layoutName)) this._layoutName="";
         this._layoutOptions();
-        this._dirty=this._edited=false;
-        this.shadowRoot.getElementById("status").textContent="Saved";
+        this._dirty=this._edited=!same;
+        this.shadowRoot.getElementById("save").disabled=same;
+        this.shadowRoot.getElementById("status").textContent=same?"Saved":"Unsaved changes";
         this._drawAll();
       }
-      this.shadowRoot.getElementById("layoutMsg").textContent=keep?"Layout applied.":"Previous plan restored.";
-    } catch(err) {this.shadowRoot.getElementById("trialClock").textContent=err.message;}
-    finally {this._saving=false;}
+      msg(keep?"Layout applied.":"Previous plan restored.");
+    } catch(err) {
+      // The integration ends the trial either way and puts the previous plan back.
+      this._trial=null;
+      this._showTrial(0);
+      msg(keep ? "Not kept, and the previous plan is back. Your drawing is still here. "+(err.message||err) : err.message||String(err));
+    }
+    finally {this._setBusy(false);}
   }
 
   _huePosition(o){
@@ -1791,7 +1828,7 @@ class SyncBoxRoomCard extends HTMLElement {
     $("helpSetup").disabled=!!draft;
     $("guide").hidden=!!draft||this._stepIndex==null;
     $("workspace").classList.toggle("drawing",!!draft);
-    $("mixFold").querySelector(".summary-note").textContent=this._layoutName && !this._layoutName.startsWith("@area:") ? this._layoutName : "This layout";
+    $("mixFold").querySelector(".summary-note").textContent=this._names.includes(this._layoutName) ? this._layoutName : "This layout";
     $("mixFold").hidden=!!draft;
     for (const id of ["draw","rectangle","height","w","d","h","viewer"]) $(id).disabled=!!draft;
     $("rectangle").hidden=!r.walls || this._elevation;
@@ -1825,8 +1862,8 @@ class SyncBoxRoomCard extends HTMLElement {
       this._elevation ? "Drag the TV or a light up or down. Use Angled view if lights overlap." :
       "Drag to position. Select the TV to turn it. Use Height to adjust lamps and strips.";
     if(this._stripDraft) $("hint").textContent="Tap the start, then each bend. Finish the strip or tap its start to close it. Check the estimated LED numbers.";
-    if(!draft && !this._elevation && r.objects.some(o=>o.ring?.wall && !o.ring.frame))
-      $("hint").textContent+=" Wall rings look like lines from above. Open Height to see the circle.";
+    if(!draft && !this._elevation && r.objects.some(o=>o.ring?.wall))
+      $("hint").textContent+=" Wall rings and frames look like lines from above. Open Height to see their shape.";
     if(r.viewer && toLocal(r.viewer,r)[1]<=.05) $("hint").textContent+=" Move the viewing dot in front of the TV to activate it.";
     $("notice").textContent=(r.pause_unplaced ? "Trying or applying a nonempty plan pauses unplaced outputs." : "Unplaced outputs keep their own settings.");
     svg.onpointerdown=()=>{ if(this._sel){ this._sel=null; this._drawAll(); } };
@@ -2665,6 +2702,7 @@ const CSS = `
   .gain input {width:min(44%,200px);accent-color:var(--primary-color)}
   .gain output {width:3em}
   #workspace[inert] {opacity:.6}
+  #workspace[aria-busy="true"] {transition:opacity .2s .3s}
   #trialBar {position:sticky;top:0;padding:10px;border:1px solid var(--primary-color);border-radius:12px;background:var(--card-background-color)}
   #boxPicker {max-width:min(270px,60vw);font-size:.86em}
   #try {min-height:42px;width:100%;border-radius:12px;font-weight:600;margin-top:14px}

@@ -2,7 +2,7 @@
 
 Published versions follow the GitHub releases.
 
-## Unreleased · 0.6.4 beta 8
+## Unreleased · 0.6.4 beta 9
 
 Changes since 0.6.3. The [room card walkthrough](docs/room-card.md#your-first-layout)
 shows how to try a new mapping while keeping the current one.
@@ -15,8 +15,8 @@ shows how to try a new mapping while keeping the current one.
   addresses and prompts you to pin the first box before adding another.
 * Choose a box in the dashboard editor or switch rooms in the card. The card prompts before
   discarding unsaved edits. Each box stores its own active room, saved layouts and output levels.
-* Optionally follow a box when its address changes. Turn on **Follow this box if its address changes**
-  under **Configure**. It acts only when one box is silent and one unassigned box is broadcasting.
+* When a box goes silent and an unassigned one starts broadcasting, Home Assistant asks under
+  **Settings → Repairs** whether it is the same box with a new address. Nothing changes until you confirm.
 
 ### Saved layouts and trials
 
@@ -29,8 +29,10 @@ shows how to try a new mapping while keeping the current one.
   Recovery copies and existing Hue references stay protected.
 * Two open dashboards no longer overwrite each other silently. Replacing or deleting a preset from an
   outdated card is refused, also after a restart. **Apply to lights** asks first if the live layout
-  changed somewhere else.
-* An unsaved live layout is kept as **Previous live layout** whenever another one replaces it.
+  changed somewhere else. The card locks briefly while a layout loads, so a slow answer can't undo newer edits.
+* The last five live layouts that weren't saved are kept as **Previous live layout** with their time.
+* A box's live room, presets and backups now share one file. A failed write is reported and changes
+  nothing, on the lights or in storage. The files from earlier versions are read once and left as they are.
 * **Try on lights** tests even an unchanged plan for up to 30 seconds. If Screen sync is off,
   the card asks before sending temporary TV colours. If the box is idle, it offers a still rainbow.
   Neither changes the switches or reports a simulated TV signal. The integration restores
@@ -39,7 +41,7 @@ shows how to try a new mapping while keeping the current one.
 * **Live TV colours** explains the need for active playback. Placement explains why a vertical ring
   looks like a line when viewed from above.
 * **Apply to lights** makes the draft live. The first permanent change saves **Before first edit**.
-  Named copies and the active room are stored separately from output configuration.
+  Layouts are stored separately from output configuration.
 
 ### Room, TV and light placement
 

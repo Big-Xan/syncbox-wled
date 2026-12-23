@@ -54,22 +54,26 @@ The card remembers which sections you collapse while it stays open.
 | **Delete** | Removes one custom preset and its tags after confirmation. The drawing stays open. | None |
 | **Try on lights** | Tests the visible drawing, even without edits. Keep the current Hue area. | Temporary, up to 30 seconds |
 | **Restore now** | Ends a trial early. The timer also works if you close the dashboard. | Returns to the previous plan |
-| **Apply to lights** or **Keep changes** | Makes the draft the active room. The first permanent apply preserves **Before first edit**. Later ones keep an unsaved plan as **Previous live layout**. | Lasts until changed |
+| **Apply to lights** or **Keep changes** | Makes the draft the active room. The first permanent apply preserves **Before first edit**. Later ones keep unsaved plans as **Previous live layout**. | Lasts until changed |
 
 **Which drawing will I save?** Always the one you can see. If opening another layout asks to discard
 your edits, cancel and save the drawing first.
 
 **Two dashboards open?** If the live layout changed somewhere else, **Apply to lights** asks before
-replacing it. An outdated card cannot overwrite or delete a preset. Open the preset again to continue.
+replacing it. If it changes again while you decide, nothing is sent. An outdated card cannot overwrite or
+delete a preset. Open the preset again to continue.
+
+**Previous live layouts.** The five most recent live plans that weren't saved as a preset stay in the list with the
+time they were replaced. Open one to check it, then apply it or save it under a name.
 
 * **Update a preset.** Choose **Save this layout**. Type an existing name or keep the prefilled one.
   Check the name, box and tags, then confirm **Overwrite preset**. A new name keeps both versions.
   Matching ignores capitalisation. The preset's tags carry over unless you edit them.
 * **Delete a preset.** Open the [preset list](images/mobile-presets.png), choose **Delete** beside
   a custom preset and check the name before confirming. You can also use the bin beside the selected
-  preset on desktop. Cancelling either confirmation keeps your work. The live plan, both
+  preset on desktop. Cancelling either confirmation keeps your work. The live plan,
   backups and Hue references are protected. Use a new name if the drawing uses a different Hue reference.
-* **Check a wall ring.** Placement looks straight down, so a vertical ring appears as a line.
+* **Check a wall ring.** Placement looks straight down, so a vertical ring or frame appears as a line.
   Switch to **Height** and turn on **Angled view** before redrawing it.
 
 **Try on lights** uses incoming TV colours, even when the card shows the still rainbow.
@@ -85,8 +89,8 @@ The integration reads Hue positions again when the area streams. It does not wri
 If an older layout has no reference, open it while the right area is active and save under a new name.
 
 > **The device selector applies immediately.** Switching to another plain area under **Hue area or layout**
-> clears the current room placements and restores configured mappings. An unsaved plan is kept as
-> **Previous live layout** until the next one replaces it, so use **Save this layout** for anything you want to keep.
+> clears the current room placements and restores configured mappings. The last five
+> unsaved plans are kept as **Previous live layout**, so use **Save this layout** for anything you want to keep.
 > Named layouts remain available. A full Home Assistant backup also protects device configuration,
 > switches and original segment definitions.
 

@@ -25,15 +25,13 @@
         "description": "With multiple boxes on the network, set a different IPv4 address for each entry. Reserve each address in your router. Leave blank only with a single box to follow the first broadcast.",
         "data": {
           "box_ip": "Sync box IP address",
-          "follow_box": "Follow this box if its address changes",
           "tv_sync": "TV lights or box sync switch (optional)",
           "tv_brightness": "Brightness source (optional)"
         },
         "data_description": {
           "tv_sync": "Choose the box’s own light or switch. Enable Start with TV lights and Stop with TV lights independently on this device. Both start off.",
           "tv_brightness": "Use a light or a value from 0 to 100. Leave blank to use the TV light above. Enable Follow brightness on this device. Starting Screen sync at 75% sets full preset strength. At 65% each level is scaled to 90%. Raising it above 75% stops at full strength.",
-          "box_ip": "Give the box a fixed address in your router, otherwise syncing stops if its address changes.",
-          "follow_box": "If this box is silent for a minute and one unassigned box is broadcasting, use that address. Nothing changes while two configured boxes are silent. A fixed address in your router is still the most reliable choice."
+          "box_ip": "Give the box a fixed address in your router, otherwise syncing stops if its address changes."
         }
       }
     },
@@ -279,6 +277,28 @@
     "select": {
       "hue_area": {
         "name": "Hue area or layout"
+      }
+    }
+  },
+  "issues": {
+    "box_moved": {
+      "title": "{name} may have a new address",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Is this your box?",
+            "description": "{name} has gone quiet at its saved address, and a sync box that isn’t set up has started broadcasting. If it is the same box, choose its address below. If your box is just switched off, close this. To stop this happening, reserve the box’s address in your router.",
+            "data": {
+              "box_ip": "New address"
+            }
+          }
+        },
+        "error": {
+          "gone": "That address is no longer available. Choose another one."
+        },
+        "abort": {
+          "gone": "Nothing to change. The box is back, or its new address is already in use."
+        }
       }
     }
   }

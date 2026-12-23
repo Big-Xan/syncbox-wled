@@ -64,11 +64,10 @@ class BoxReceiver:
         for engine in self.engines:
             engine._got_frame(frame, ip)
 
-    def moved_to(self, engine: SyncEngine, now: float) -> str | None:
-        """The new address of a silent box, only when there is a single possible answer."""
-        silent = [e for e in self.engines if e.sources.silent(now, e.attached)]
-        free = engine.sources.settled(now) - {e.sources.current for e in self.engines}
-        return next(iter(free)) if silent == [engine] and len(free) == 1 else None
+    def check(self, engine: SyncEngine, now: float) -> tuple[set[str], bool]:
+        """Addresses a silent box may have moved to, and whether it is silent at all."""
+        silent = engine.sources.silent(now, engine.attached)
+        return (engine.sources.newcomers(now) - {e.sources.current for e in self.engines} if silent else set()), silent
 
     def detach(self, engine: SyncEngine) -> None:
         self.engines.discard(engine)
@@ -86,9 +85,9 @@ class SyncEngine:
         self.sources = SourceFilter(box_ip)
         self._warned: set[str] = set()
         self.attached = 0.0
-        self.on_moved: Callable[[str], None] | None = None  # set when the entry follows address changes
-        # Browsers hold these across reloads and restarts, so a new engine must never reuse old numbers.
-        self.revision = self.live_revision = int(time.time() * 1000)  # any saved layout / the live room
+        self.on_sources: Callable[[set[str], bool], None] | None = None  # set for a box with a fixed address
+        self.suggested: set[str] = set()  # new addresses the user is being asked about
+        self.revision = self.live_revision = ""  # stored versions of the presets and of the live room
         self.outputs: list = []  # OutputBase instances, one per sub-entry
         self.room: dict | None = None  # placements from the room card
         # user settings (restored by the entities)
@@ -176,7 +175,10 @@ class SyncEngine:
                 for output in self.outputs:
                     key = output.subentry_id
                     if key == self.area or (self.level(key) and not self.presets[sid].get(key, 100)):
-                        await output.stop()
+                        try:
+                            await output.stop()
+                        except Exception:  # noqa: BLE001 - one output must not leave the switch half done
+                            _LOGGER.exception("Could not stop %s", output.title)
                 self.area = sid
             finally:
                 self._changing = False
@@ -242,6 +244,6 @@ class SyncEngine:
                 self.sources.update_rates(STATUS_INTERVAL)
                 next_status = start + STATUS_INTERVAL
                 self._on_status()
-                if self.on_moved and (ip := self.receiver.moved_to(self, start)):
-                    self.on_moved(ip)
+                if self.on_sources:
+                    self.on_sources(*self.receiver.check(self, start))
             await asyncio.sleep(max(0.0, period - (time.monotonic() - start)))

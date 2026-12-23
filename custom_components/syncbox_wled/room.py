@@ -19,9 +19,11 @@ from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.helpers.storage import Store
 
 from .discovery import wled_names
+from .layout_store import (
+    BACKUP_TITLES, PREVIOUS_TITLE, async_load_state, async_save_state, describe, new_version, replace_live, same_plan,
+)
 from .regions import LayoutError, parse_segments, region_cells
 from .roommap import segment_plan, strip_sources, validate_plan, ring_source
 from .const import (
@@ -32,29 +34,15 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 CARD_URL = f"/{DOMAIN}/syncbox-room-card.js"
-DEFAULT_ROOM = {"width": 5.0, "depth": 4.0, "height": 2.5, "objects": [], "pause_unplaced": False, "preserve_segments": True}
 LIVE_INTERVAL = 0.1  # s between live colour pushes to the card
 
 
-def _store(hass: HomeAssistant, entry_id: str) -> Store:
-    return Store(hass, 1, f"{DOMAIN}.room.{entry_id}")
-
-
-ORIGINAL_LAYOUT = "Before first edit"
-PREVIOUS_LAYOUT = "Previous live layout"  # refreshed whenever an unsaved live room is replaced
-BACKUPS = (ORIGINAL_LAYOUT, PREVIOUS_LAYOUT)
-
-
-def _layouts(hass, entry_id: str) -> Store:
-    """Saved layouts are separate from the live room and from output configuration."""
-    return Store(hass, 1, f"{DOMAIN}.layouts.{entry_id}")
+_RESERVED = {title.casefold() for title in (*BACKUP_TITLES.values(), PREVIOUS_TITLE)}  # for new presets only
+_VERSION = vol.Any(str, int)  # cards before 0.6.4b9 sent numbers, which never match
+_OUTDATED = ("outdated", "This card is older than the integration. Reload the page, then try again.")
 
 
 _TAGS = vol.All([vol.All(str, vol.Length(min=1, max=18))], vol.Length(max=5), vol.Unique())
-
-
-def tag_list(layouts):
-    return {name: plan.get("tags", []) for name, plan in layouts.items() if name not in BACKUPS}
 
 
 def _layout_lock(hass, entry_id: str) -> asyncio.Lock:
@@ -62,7 +50,7 @@ def _layout_lock(hass, entry_id: str) -> asyncio.Lock:
 
 
 async def async_load_room(hass: HomeAssistant, entry_id: str) -> dict:
-    return await _store(hass, entry_id).async_load() or {**DEFAULT_ROOM, 'objects': []}
+    return (await async_load_state(hass, entry_id))["live"]
 
 
 def apply_room(engine, room: dict) -> None:  # noqa: ANN001
@@ -137,7 +125,7 @@ async def _register_card(hass: HomeAssistant) -> None:
     lovelace = hass.data.get("lovelace")
     resources = (lovelace.get("resources") if isinstance(lovelace, dict)
                  else getattr(lovelace, "resources", None))
-    url = f"{CARD_URL}?v=0.6.4b8"
+    url = f"{CARD_URL}?v=0.6.4b9"
     try:
         if resources is not None:
             if hasattr(resources, "async_get_info"):
@@ -254,17 +242,15 @@ async def ws_get(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: A
         connection.send_error(msg["id"], "not_found", "No loaded Sync Box entry")
         return
     async with _layout_lock(hass, entry.entry_id):
-        room = await async_load_room(hass, entry.entry_id)
-        layouts = await _layouts(hass, entry.entry_id).async_load() or {}
-        names = list(layouts)
+        state = await async_load_state(hass, entry.entry_id)
+        show_state(entry.runtime_data, state)  # live updates must announce the versions sent here, or cards keep reloading
+    room = state["live"]
     registry = er.async_get(hass)
     numbers = {key: registry.async_get_entity_id("number", DOMAIN, f"{entry.entry_id}_{key}")
                for key in ("smoothing", "snap")}
-    connection.send_result(msg["id"], {"entry_id": entry.entry_id, "title": entry.title, "room": room, "layouts": names,
+    connection.send_result(msg["id"], {"entry_id": entry.entry_id, "title": entry.title, "room": room, **describe(state),
                                        "numbers": numbers,
-                                       "tags": tag_list(layouts), "boxes": boxes(hass), "area": entry.runtime_data.area,
-                                       "revision": entry.runtime_data.revision,
-                                       "live_revision": entry.runtime_data.live_revision,
+                                       "boxes": boxes(hass), "area": entry.runtime_data.area,
                                        "outputs": await _describe_outputs(hass, entry, room),
                                        "candidates": _candidates(hass, entry)})
 
@@ -420,9 +406,10 @@ _ROOM = vol.Schema({
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/room/layout",
     vol.Required("entry_id"): str,
-    vol.Required("name"): str,
+    vol.Optional("name", default=""): str,
+    vol.Optional("backup"): str,
     vol.Required("action"): vol.In(["preview", "delete", "tags"]),
-    vol.Optional("preview_revision"): int,
+    vol.Optional("preview_revision"): _VERSION,
     vol.Optional("tags"): _TAGS,
 })
 @websocket_api.require_admin
@@ -433,31 +420,34 @@ async def ws_layout(hass, connection, msg) -> None:
     if entry is None:
         connection.send_error(msg["id"], "not_found", "Box unavailable.")
         return
-    name = msg["name"]
+    name, engine = msg["name"], entry.runtime_data
     async with _layout_lock(hass, entry.entry_id):
-        store = _layouts(hass, entry.entry_id)
-        layouts = await store.async_load() or {}
-        if name and name not in layouts:
+        state = await async_load_state(hass, entry.entry_id)
+        presets = state["presets"]
+        if "backup" in msg:
+            room = next((b["room"] for b in state["backups"] if b["id"] == msg["backup"]), None)
+        else:
+            room = presets.get(name) if name else state["live"]
+        if room is None:
             connection.send_error(msg["id"], "not_found", "Layout not found. Refresh the card.")
             return
         if msg["action"] in ("delete", "tags"):
-            if "preview_revision" in msg and msg["preview_revision"] != entry.runtime_data.revision:
-                connection.send_error(msg["id"], "changed", "Layouts changed. Save any edits under a new name and refresh the list.")
-                return
-            if name in ("", *BACKUPS):
+            if "backup" in msg or not name:
                 connection.send_error(msg["id"], "invalid", "This layout is protected.")
                 return
+            if "preview_revision" not in msg:
+                connection.send_error(msg["id"], *_OUTDATED)
+                return
+            if msg["preview_revision"] != state["library_version"]:
+                connection.send_error(msg["id"], "changed", "Layouts changed. Save any edits under a new name and refresh the list.")
+                return
             if msg["action"] == "tags":
-                layouts[name]["tags"] = msg.get("tags", [])
+                presets[name]["tags"] = msg.get("tags", [])
             else:
-                del layouts[name]
-            await store.async_save(layouts)
-            _notify(entry.runtime_data, layouts)
+                del presets[name]
+            await _save_presets(hass, entry, state, name if msg["action"] == "delete" else None)
             room = None
-        else:
-            room = layouts[name] if name else await async_load_room(hass, entry.entry_id)
-        result = {"room": room, "layouts": list(layouts), "tags": tag_list(layouts), "area": entry.runtime_data.area,
-                  "revision": entry.runtime_data.revision, "live_revision": entry.runtime_data.live_revision}
+        result = {"room": room, "area": engine.area, **describe(state)}
     if room is not None:
         result["outputs"] = await _describe_outputs(hass, entry, room)
     connection.send_result(msg["id"], result)
@@ -469,8 +459,8 @@ async def ws_layout(hass, connection, msg) -> None:
                                   vol.Optional("source_name"): str,
                                   vol.Optional("as_name"): vol.All(str, vol.Length(max=48)),
                                   vol.Optional("replace_name"): vol.All(str, vol.Length(min=1, max=48)),
-                                  vol.Optional("preview_revision"): int,
-                                  vol.Optional("live_revision"): int,
+                                  vol.Optional("preview_revision"): _VERSION,
+                                  vol.Optional("live_revision"): _VERSION,
                                   vol.Required("room"): dict})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -524,16 +514,22 @@ async def ws_save(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: 
         connection.send_error(msg["id"], "invalid", str(err))
         return
     async with _layout_lock(hass, entry.entry_id):
-        copies = _layouts(hass, entry.entry_id)
-        layouts = await copies.async_load() or {}
+        state = await async_load_state(hass, entry.entry_id)
+        presets = state["presets"]
         engine = entry.runtime_data
         if engine.trial:
             connection.send_error(msg["id"], "busy", "Finish the current trial first.")
             return
-        if "as_name" not in msg and msg.get("live_revision", engine.live_revision) != engine.live_revision:
-            connection.send_error(msg["id"], "live_changed", "The live layout changed since you opened this drawing.")
-            return
-        if (source := msg.get("source_name")) and source not in BACKUPS and source in layouts:
+        up_to_date = msg.get("preview_revision") == state["library_version"]
+        if "as_name" not in msg:
+            if "live_revision" not in msg:
+                connection.send_error(msg["id"], *_OUTDATED)
+                return
+            if msg["live_revision"] != state["live_version"]:
+                connection.send_error(msg["id"], "live_changed", "The live layout changed since you opened this drawing.")
+                return
+        # Only call it by the preset's name if it still is that preset.
+        if (source := msg.get("source_name")) in presets and (up_to_date or same_plan(room, presets[source])):
             room["active_copy"] = source
         if msg.get("trial"):
             if room.get("area_ref", engine.area) != engine.area:
@@ -551,37 +547,40 @@ async def ws_save(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: 
                 if entry.state is ConfigEntryState.LOADED and engine is entry.runtime_data:
                     hass.async_create_task(finish_trial(hass, entry, token, False))
             engine.trial = {"token": token, "mode": mode, "timer": hass.loop.call_later(30, expire),
-                            "previous": engine.room, "draft": room, "until": time.monotonic() + 30}
+                            "previous": engine.room, "draft": room, "live_version": state["live_version"],
+                            "until": time.monotonic() + 30}
             engine.room = room
             apply_room(engine, room)
             connection.send_result(msg["id"], {"token": token, "seconds": 30, "mode": mode})
             return
         if "as_name" in msg:
             name = msg["as_name"].strip()
-            if not name or name.casefold().startswith("@area:") or name.casefold() in {b.casefold() for b in BACKUPS}:
+            if not name or name.casefold().startswith("@area:") or (not replacing and name.casefold() in _RESERVED):
                 connection.send_error(msg["id"], "invalid", "Choose a different layout name.")
                 return
             if replacing:
-                if (name != msg["replace_name"] or name not in layouts
-                        or msg.get("preview_revision") != engine.revision):
+                if "preview_revision" not in msg:
+                    connection.send_error(msg["id"], *_OUTDATED)
+                    return
+                if name != msg["replace_name"] or name not in presets or not up_to_date:
                     connection.send_error(msg["id"], "changed", "Layouts changed. Preview again or save under a new name.")
                     return
-                previous = layouts[name]
+                previous = presets[name]
                 if any(key in previous and previous[key] != room.get(key) for key in ("area_ref", "area_config")):
                     connection.send_error(msg["id"], "area", "Save under a new name to use a different Hue reference.")
                     return
                 if "tags" not in room and "tags" in previous:
                     room["tags"] = previous["tags"]
-            elif any(name.casefold() == k.casefold() for k in layouts):
+            elif any(name.casefold() == k.casefold() for k in presets):
                 connection.send_error(msg["id"], "invalid", "Choose a new layout name.")
                 return
-            layouts[name] = room
-            await copies.async_save(layouts)
+            changed = name not in presets or not same_plan(presets[name], room)
+            presets[name] = room
+            await _save_presets(hass, entry, state, name if changed else None)
         else:
-            await commit_room(hass, entry, room, layouts)
-        _notify(engine, layouts)
-        connection.send_result(msg["id"], {"saved": True, "layouts": list(layouts), "tags": tag_list(layouts),
-                                         "revision": engine.revision, "live_revision": engine.live_revision})
+            await commit_room(hass, entry, room, state)
+        # "stale": someone else changed the presets first, so this card still can't overwrite the others.
+        connection.send_result(msg["id"], {"saved": True, "stale": not up_to_date, **describe(state)})
 
 
 @websocket_api.websocket_command({
@@ -616,7 +615,7 @@ def ws_live(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
                                      for ch,pos in hue.positions.items()}}
         status = {
             "streaming": engine.streaming, "enabled": engine.enabled,
-            "area": engine.area, "revision": engine.revision,
+            "area": engine.area, "revision": engine.revision, "live_revision": engine.live_revision,
             "trial": max(0, int(engine.trial["until"] - time.monotonic() + .999)) if engine.trial else 0,
         }
         if status == last_status and not changes and not (colours and engine.streaming):
@@ -636,9 +635,24 @@ def ws_live(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
     push(None)
 
 
-def _notify(engine, layouts):
-    engine.layout_names = [n for n in layouts if n not in BACKUPS]
-    engine.revision += 1
+def show_state(engine, state):
+    """Report what is stored, never something that is still waiting to be."""
+    engine.layout_names = list(state["presets"])
+    engine.revision, engine.live_revision = state["library_version"], state["live_version"]
+
+
+async def _save_presets(hass, entry, state, changed=None):
+    """Called with the entry lock. ``changed`` names a preset whose content is new or gone."""
+    engine, live = entry.runtime_data, state["live"]
+    preset = state["presets"].get(changed)
+    renounce = changed and live.get("active_copy") == changed and not (preset and same_plan(live, preset))
+    if renounce:
+        del live["active_copy"]  # the lights still show what the preset used to be
+    state["library_version"] = new_version()
+    await async_save_state(hass, entry.entry_id, state)
+    if renounce:
+        (engine.trial["previous"] if engine.trial else engine.room).pop("active_copy", None)
+    show_state(engine, state)
     engine._on_status()
 
 
@@ -653,46 +667,42 @@ def bind_area(engine, room):
     room.update(area_ref=sid, area_config=output.config_id)
 
 
-def _plan(room):
-    """What a layout does, without the labels that vary between its copies."""
-    return {k: v for k, v in room.items() if k not in ("active_copy", "tags")}
-
-
-async def commit_room(hass, entry, room, layouts):
-    """Called with the entry lock. Only permanent changes touch storage."""
+async def commit_room(hass, entry, room, state):
+    """Called with the entry lock. Nothing changes, on the lights or in memory, until it is stored."""
     engine = entry.runtime_data
     bind_area(engine, room)
-    previous = await async_load_room(hass, entry.entry_id)
-    if ORIGINAL_LAYOUT not in layouts:
-        if engine.area and not previous.get("area_ref"):
+    if room.get("active_copy") not in state["presets"]:
+        room.pop("active_copy", None)
+    previous = dict(state["live"])
+    if engine.area and not previous.get("area_ref"):
+        try:
             bind_area(engine, previous)
-        layouts[ORIGINAL_LAYOUT] = previous
-        await _layouts(hass, entry.entry_id).async_save(layouts)
-    elif previous.get("objects") and _plan(previous) not in (_plan(room), *map(_plan, layouts.values())):
-        # Nothing else holds this plan. Keep it before the new one takes over.
-        layouts[PREVIOUS_LAYOUT] = {k: v for k, v in previous.items() if k != "active_copy"}
-        await _layouts(hass, entry.entry_id).async_save(layouts)
-    await _store(hass, entry.entry_id).async_save(room)
+        except ValueError:
+            pass  # its area is gone; keep the plan as it was
+    replace_live(state, room, previous)
+    await async_save_state(hass, entry.entry_id, state)
     if sid := room.get("area_ref"):
         await engine.select_area(sid)
     engine.room = room
-    engine.live_revision += 1
     apply_room(engine, room)
+    show_state(engine, state)
+    engine._on_status()
 
 
 async def finish_trial(hass, entry, token, keep):
+    """Return the stored lists and versions after a Keep, True after a restore, or False if it had ended."""
     async with _layout_lock(hass, entry.entry_id):
         engine = entry.runtime_data
         trial = engine.trial
         if not trial or token != trial["token"]:
             return False
-        committed = False
+        committed = None
         try:
             if keep and time.monotonic() < trial["until"]:
-                layouts = await _layouts(hass, entry.entry_id).async_load() or {}
-                await commit_room(hass, entry, trial["draft"], layouts)
-                _notify(engine, layouts)
-                committed = True
+                state = await async_load_state(hass, entry.entry_id)
+                if state["live_version"] == trial["live_version"]:
+                    await commit_room(hass, entry, trial["draft"], state)
+                    committed = describe(state)  # read before another writer gets the lock
         finally:
             trial["timer"].cancel()
             engine.trial = None
@@ -705,7 +715,7 @@ async def finish_trial(hass, entry, token, keep):
                         await output.stop()
                     except Exception:  # noqa: BLE001 - still restore the rest of the room
                         _LOGGER.exception("Could not stop trial on %s", output.title)
-        return committed or not keep
+        return (committed or False) if keep else True
 
 
 @websocket_api.websocket_command({
@@ -716,17 +726,10 @@ async def finish_trial(hass, entry, token, keep):
 @websocket_api.async_response
 async def ws_trial(hass, connection, msg):
     entry = _entry(hass, msg["entry_id"])
-    if not entry or not await finish_trial(hass, entry, msg["token"], msg["keep"]):
+    if not entry or not (result := await finish_trial(hass, entry, msg["token"], msg["keep"])):
         connection.send_error(msg["id"], "expired", "The trial has ended.")
         return
-    if msg["keep"]:
-        async with _layout_lock(hass, entry.entry_id):
-            layouts = await _layouts(hass, entry.entry_id).async_load() or {}
-            connection.send_result(msg["id"], {"layouts": list(layouts), "tags": tag_list(layouts),
-                                                "revision": entry.runtime_data.revision,
-                                                "live_revision": entry.runtime_data.live_revision})
-        return
-    connection.send_result(msg["id"])
+    connection.send_result(msg["id"], result if msg["keep"] else None)
 
 
 @websocket_api.websocket_command({

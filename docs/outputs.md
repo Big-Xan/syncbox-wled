@@ -80,9 +80,12 @@ Open a layout in the room card to inspect it first.
 | A name ending in **· CUSTOM** | Loads the saved positions, levels, mappings and any linked Hue area. |
 | Another plain Hue area | Clears live placements and returns to the configured mappings for that area. |
 | **Configured outputs** on a box without Hue | Clears live placements and returns to the original output settings. |
-| The option already shown | Nothing. |
+| The plain area or **Configured outputs** when already shown | Nothing. Placements stay, even unnamed ones. |
+| A **· CUSTOM** layout when already shown | Loads the saved copy again. |
 
-Named copies remain in the library. An unsaved plan is kept once, as **Previous live layout** in the room card.
+Named copies remain in the library. Unsaved plans are kept as **Previous live layout** in the room card.
+To clear placements while the plain area is already shown, open its Hue reference in the card and apply it, or remove
+the lights from the plan. An automation cannot do this by selecting the same area again.
 
 ## Twinkly
 
