@@ -110,30 +110,34 @@ test("frames and bends stay within their own controller range", () => {
   assert.equal(numberPath(frame,100,101,false),false);
 });
 
-test("only the previewed custom layout can be replaced, after confirmation", async () => {
+test("matching names overwrite only after confirmation, even from a different draft", async () => {
   const c = new SyncBoxRoomCard(), calls = [], dialogs = [];
   const fields = { layouts: { value: "Movie" }, status: {}, layoutMsg: {}, naming: {}, layoutName: {},
     mixFold: { querySelector: () => ({}) } };
   Object.assign(c, {
     _title: "Den", _entryId: "box-a", _room: {objects: [], area_ref: "hue", area_config: "cfg"},
     _names: ["Movie", "Weekend", "Before first edit"], _outputs: [], _layoutName: "Movie",
-    _previewRevision: 3, _edited: true, _dirty: true, _layoutOptions() {},
+    _libraryRevision: 3, _revision: 6, _edited: true, _dirty: true, _layoutOptions() {},
     shadowRoot: { getElementById: id => fields[id] },
     _hass: { callWS: async msg => { calls.push(msg); return {revision: 4}; } }
   });
   context.confirm = msg => { dialogs.push(msg); return false; };
-  await c._save("Weekend");
   await c._save("Before first edit");
   assert.equal(dialogs.length, 0);
   await c._save("Movie", false, ["Film"]);
   assert.match(dialogs[0], /“Movie” in Den/);
   assert.equal(calls.length, 0);
   assert.ok(c._edited);
+  fields.layouts.value = "Weekend";
+  await c._save("weekend", false, ["Film"]);
+  assert.match(dialogs[1], /“Weekend” in Den/);
+  assert.equal(calls.length, 0);
   context.confirm = () => true;
-  await c._save("Movie", false, ["Film"]);
+  await c._save("weekend", false, ["Film"]);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].entry_id, "box-a");
-  assert.equal(calls[0].replace_name, "Movie");
+  assert.equal(calls[0].replace_name, "Weekend");
+  assert.equal(calls[0].as_name, "Weekend");
   assert.equal(calls[0].preview_revision, 3);
   assert.equal(calls[0].room.area_config, "cfg");
   assert.deepEqual(calls[0].room.tags, ["Film"]);
@@ -142,6 +146,34 @@ test("only the previewed custom layout can be replaced, after confirmation", asy
   await c._save("New", false, ["Film"]);
   assert.equal(calls[1].as_name, "New");
   assert.ok(!("replace_name" in calls[1]));
+});
+
+test("Try uses the visible unedited room and asks before temporary output", async () => {
+  for (const [code, mode] of [["no_frames","rainbow"],["sync_off","temporary_live"]]) {
+    const c = new SyncBoxRoomCard(), calls = [];
+    const fields = {layouts: {value:"Another"}, status:{}, trialHint:{}};
+    Object.assign(c, {
+      _entryId:"box", _room:{objects:[], width:5}, _layoutName:"", _dirty:false, _outputs:[],
+      shadowRoot:{getElementById:id=>fields[id]}, _showTrial() {},
+      _hass:{callWS: async command=>{
+        calls.push(command);
+        if (!command.trial_mode) throw {code};
+        return {mode,token:"trial",seconds:30};
+      }}
+    });
+    context.confirm = () => false;
+    await c._save(null,true);
+    assert.equal(calls.length,1);
+    assert.equal(c._trial,undefined);
+    context.confirm = () => true;
+    await c._save(null,true);
+    assert.equal(calls.length,3);
+    assert.equal(calls[2].trial_mode,mode);
+    assert.ok(calls[2].trial && !calls[2].source_name);
+    assert.equal(calls[2].room.width,5);
+    assert.equal(c._trial,"trial");
+    assert.equal(c._dirty,false);
+  }
 });
 
 test("advanced settings follow HA and ignore events from the previous box", async () => {
@@ -168,4 +200,30 @@ test("advanced settings follow HA and ignore events from the previous box", asyn
   c._entryId = "b";
   await fields.snapThreshold.onchange();
   assert.equal(writes.length,1);
+});
+
+test("Apply asks before replacing a live layout that changed elsewhere", async () => {
+  for (const trial of [false, true]) {
+    const c = new SyncBoxRoomCard(), calls = [], fields = {status:{}, layoutMsg:{}, trialHint:{}, save:{}, naming:{}, layoutName:{}};
+    Object.assign(c, {
+      _entryId:"box", _room:{objects:[]}, _layoutName:"", _outputs:[], _names:[], _liveRevision:5, _edited:true, _dirty:true,
+      _layoutOptions() {}, _showTrial() {}, shadowRoot:{getElementById:id=>fields[id]},
+      _hass:{callWS: async command=>{
+        calls.push(command);
+        if ("live_revision" in command) throw {code:"live_changed"};
+        return trial ? {token:"t", seconds:30, mode:"live"} : {revision:9, live_revision:8};
+      }}
+    });
+    context.confirm = () => false;
+    await c._save(null, trial);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].live_revision, 5);
+    assert.ok(c._dirty && c._edited && !c._trial);
+    context.confirm = () => true;
+    await c._save(null, trial);
+    assert.equal(calls.length, 3);
+    assert.ok(!("live_revision" in calls[2]));
+    if (trial) assert.equal(c._trial, "t");
+    else assert.equal(c._liveRevision, 8);
+  }
 });

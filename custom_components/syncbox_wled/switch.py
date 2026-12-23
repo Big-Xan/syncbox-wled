@@ -8,6 +8,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .entity import OutputEntity, SyncBoxEntity, output_subentries
+from .room import finish_trial
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:  # noqa: ANN001
@@ -91,8 +92,13 @@ class SyncSwitch(SyncBoxEntity, SwitchEntity, RestoreEntity):
         async with self._lock:
             self.engine.enabled = False
             self.rebalance(True)
-            for o in self.engine.outputs:
-                await o.stop()
+            trial = self.engine.trial
+            if trial:
+                await finish_trial(self.hass, self._entry, trial["token"], False)
+            # Standalone tests already release their outputs in finish_trial.
+            if not trial or trial["mode"] == "live":
+                for o in self.engine.outputs:
+                    await o.stop()
             self.async_write_ha_state()
 
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 TAKEOVER_AFTER = 60.0  # s the followed box must be silent before another one may take over
 MAX_SOURCES = 16
+MOVED_AFTER = 60.0  # s a pinned box must be silent before its new address is looked for
+SETTLED_AFTER = 20.0  # s the new address must have been heard
 
 
 class SourceFilter:
@@ -17,6 +19,7 @@ class SourceFilter:
         self.box_ip = box_ip or None
         self.current: str | None = self.box_ip
         self._last: dict[str, float] = {}
+        self._first: dict[str, float] = {}  # start of each sender's current run
         self._count: dict[str, int] = {}
         self.rates: dict[str, float] = {}
 
@@ -28,13 +31,23 @@ class SourceFilter:
             heard = self._last.get(self.current) if self.current else None
             if heard is None or now - heard > TAKEOVER_AFTER:
                 self.current = ip
+        if now - self._last.get(ip, float("-inf")) > 5:
+            self._first[ip] = now
         self._last[ip] = now
         self._count[ip] = self._count.get(ip, 0) + 1
         return ip == self.current
 
     def _forget(self, ip: str) -> None:
-        for d in (self._last, self._count, self.rates):
+        for d in (self._last, self._first, self._count, self.rates):
             d.pop(ip, None)
+
+    def silent(self, now: float, since: float) -> bool:
+        """True once the pinned box has not been heard for a while (``since``: when listening began)."""
+        return self.box_ip is not None and now - self._last.get(self.box_ip, since) > MOVED_AFTER
+
+    def settled(self, now: float) -> set[str]:
+        """Senders broadcasting steadily right now."""
+        return {ip for ip, t in self._last.items() if now - t < 5 and now - self._first[ip] >= SETTLED_AFTER}
 
     def update_rates(self, period: float) -> None:
         self.rates = {ip: self._count.get(ip, 0) / period for ip in self._last}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import colorsys
 import logging
 import socket
 import time
@@ -10,6 +11,12 @@ from collections.abc import Callable
 from .const import DEFAULT_BRIGHTNESS, DEFAULT_SMOOTHING, DEFAULT_SNAP, FPS, IDLE_TIMEOUT, STATUS_INTERVAL
 from .protocol import PORT, RGB, Frame, average, decode
 from .sources import SourceFilter
+
+# Match testPattern(6, 4) in the card without inventing a received frame.
+_RAINBOW = tuple(
+    tuple(c * 255 for c in colorsys.hls_to_rgb(((345 + 53 * col + 4 * row) % 360) / 360, .72 - row * .125, .82))
+    for row in range(4) for col in range(6)
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +44,7 @@ class BoxReceiver:
             if not self.engines:
                 await self._open()
             self.engines.add(engine)
+            engine.attached = time.monotonic()
 
     async def _open(self) -> None:
         loop = asyncio.get_running_loop()
@@ -56,6 +64,12 @@ class BoxReceiver:
         for engine in self.engines:
             engine._got_frame(frame, ip)
 
+    def moved_to(self, engine: SyncEngine, now: float) -> str | None:
+        """The new address of a silent box, only when there is a single possible answer."""
+        silent = [e for e in self.engines if e.sources.silent(now, e.attached)]
+        free = engine.sources.settled(now) - {e.sources.current for e in self.engines}
+        return next(iter(free)) if silent == [engine] and len(free) == 1 else None
+
     def detach(self, engine: SyncEngine) -> None:
         self.engines.discard(engine)
         if not self.engines and self.transport:
@@ -71,6 +85,10 @@ class SyncEngine:
         self._on_status = on_status
         self.sources = SourceFilter(box_ip)
         self._warned: set[str] = set()
+        self.attached = 0.0
+        self.on_moved: Callable[[str], None] | None = None  # set when the entry follows address changes
+        # Browsers hold these across reloads and restarts, so a new engine must never reuse old numbers.
+        self.revision = self.live_revision = int(time.time() * 1000)  # any saved layout / the live room
         self.outputs: list = []  # OutputBase instances, one per sub-entry
         self.room: dict | None = None  # placements from the room card
         # user settings (restored by the entities)
@@ -195,11 +213,20 @@ class SyncEngine:
         have = self._smooth()
         f = self.frame
         cols, rows = (f.cols, f.rows) if f else (0, 0)
+        zones = self._cur
+        sending = have and self.enabled
+        if self.trial:
+            mode = self.trial["mode"]
+            if mode == "rainbow":
+                zones, cols, rows, sending = _RAINBOW, 6, 4, True
+            elif mode == "temporary_live":
+                sending = have
+            sending = sending and time.monotonic() < self.trial["until"]
         for o in self.outputs:
             level = self.level(o.subentry_id)
-            live = bool(have and self.enabled and o.enabled and not o.idle and level and not self._changing)
+            live = bool(sending and o.enabled and not o.idle and level and not self._changing)
             try:
-                o.update(self._cur, cols, rows, self.balance * self.brightness / 100.0 * o.brightness / 100.0 * level / 100, live)
+                o.update(zones, cols, rows, self.balance * self.brightness / 100.0 * o.brightness / 100.0 * level / 100, live)
             except Exception:  # noqa: BLE001 - one bad output must not stop the others
                 _LOGGER.exception("output %s failed", o.title)
 
@@ -215,4 +242,6 @@ class SyncEngine:
                 self.sources.update_rates(STATUS_INTERVAL)
                 next_status = start + STATUS_INTERVAL
                 self._on_status()
+                if self.on_moved and (ip := self.receiver.moved_to(self, start)):
+                    self.on_moved(ip)
             await asyncio.sleep(max(0.0, period - (time.monotonic() - start)))

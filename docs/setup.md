@@ -21,6 +21,8 @@ another VLAN, either move one of them or forward UDP 19875 broadcasts between th
 See [Install](../README.md#install). Then **Settings → Devices & services → Add integration → Sync Box → WLED**.
 Give each box a name, such as **Den** or **Loft**. For one box you can leave the address blank.
 With more than one box on the network, reserve a different IPv4 address for each box in your router.
+If you cannot, turn on **Follow this box if its address changes** under **Configure**. After a minute of silence
+it moves to a new address, but only if exactly one unassigned box is broadcasting and no other configured box is silent.
 Open **Configure** on the first entry and select or enter its address before using **Add device** for the second.
 Each entry accepts frames only from its assigned IP. Use separate outputs for each box to avoid competing streams.
 
@@ -28,7 +30,7 @@ The box's device shows:
 
 | Entity | What it does |
 |---|---|
-| **Hue area or layout** | [Applies immediately](outputs.md#switching-layouts-from-home-assistant). A plain area clears live placements. |
+| **Hue area or layout** | [Applies immediately](outputs.md#switching-layouts-from-home-assistant). Switching to another plain area clears live placements. |
 | **Start with TV lights** | Start screen sync when the linked TV light or switch turns on |
 | **Stop with TV lights** | Stop screen sync when that source turns off |
 | **Follow brightness** | Dim all outputs relative to the level at sync start |

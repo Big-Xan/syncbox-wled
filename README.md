@@ -66,17 +66,18 @@ type: custom:syncbox-room-card
 1. Open **Guided setup**. On a phone, open **Room tools** first. Place a light from
    **Add lights → Already connected** and adjust its **Height**.
 2. In **Screen mapping**, try **Screen zones** and tap a colour in the grid. The rainbow
-   stays still until you turn on **Live TV colours**. Use **Brightness balance** to dim individual lights.
-3. Choose **Save this layout** and give it a name, such as *Movie night*. Your lights stay
-   as they are. To edit it later, choose **Preview**, make changes and save under a new name
-   or confirm replacement.
-4. During playback, **Try on lights** tests the whole draft for up to 30 seconds. If you use Hue,
-   keep the same area during a trial. **Restore now** ends the trial early. **Keep changes**
-   or **Apply to lights** makes the draft live.
+   stays still until you turn on **Live TV colours** while the box is syncing to video.
+   Use **Brightness balance** to dim individual lights.
+3. **Save this layout** stores the drawing on screen. Enter a new name such as *Movie night*
+   to keep a copy, or type an existing name and confirm to overwrite it. Choose a layout from
+   the list to open it. Your lights stay as they are. **Delete** asks for confirmation.
+4. **Try on lights** tests the drawing for up to 30 seconds, even without edits. With no TV signal,
+   you can confirm a still rainbow test. Keep the current Hue area. **Restore now** ends the test
+   early. **Keep changes** or **Apply to lights** makes the layout live.
 
-> **Using Hue?** Start with **Preview** in the room card. The device’s **Hue area or layout**
-> selector applies immediately. Choosing a plain area clears live placements and restores
-> configured mappings. Named layouts remain available.
+> **Using Hue?** Start in the room card, where opening a layout leaves the lights alone. The device’s
+> **Hue area or layout** selector applies immediately. Switching to another plain area clears live
+> placements. An unsaved plan is kept as **Previous live layout**.
 
 The [illustrated room card guide](docs/room-card.md) covers drawing walls, mapping a strip,
 balancing lights and saving a baseline.

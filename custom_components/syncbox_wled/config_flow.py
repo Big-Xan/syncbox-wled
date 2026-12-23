@@ -15,7 +15,7 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_BOX_IP, CONF_DIRECTION, CONF_HOST, CONF_LED_COUNT, CONF_OFFSET, CONF_SIDE_1, CONF_SIDE_2, CONF_SIDE_3,
-    CONF_ENTITIES, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST, CONF_HUE_OVERRIDES,
+    CONF_ENTITIES, CONF_FOLLOW_BOX, CONF_HUE_APP_KEY, CONF_HUE_CLIENT_KEY, CONF_HUE_CONFIG, CONF_HUE_HOST, CONF_HUE_OVERRIDES,
     CONF_MODE, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS, CONF_SIDE_4, CONF_START_CORNER, CONF_TRANSITION,
     DOMAIN, SUB_HUE, SUB_LIGHT, SUB_TWINKLY, SUB_WLED, CONF_MIRROR, CONF_TREE_HEIGHT, CONF_TREE_MAPPING,
 )
@@ -174,6 +174,8 @@ class SyncBoxOptionsFlow(OptionsFlow):
                 from homeassistant.helpers import entity_registry as er
                 registry = er.async_get(self.hass)
                 options = {CONF_BOX_IP: ip} if ip else {}
+                if ip and user_input.get(CONF_FOLLOW_BOX):
+                    options[CONF_FOLLOW_BOX] = True
                 for key in ("tv_sync", "tv_brightness"):
                     if source := user_input.get(key):
                         entity = registry.async_get(source)
@@ -189,6 +191,7 @@ class SyncBoxOptionsFlow(OptionsFlow):
         current = (user_input or self.config_entry.options).get(CONF_BOX_IP)
         return self.async_show_form(step_id="init", errors=errors, data_schema=vol.Schema({
             vol.Optional(CONF_BOX_IP, description={"suggested_value": current}): _ip_field([self.config_entry]),
+            vol.Optional(CONF_FOLLOW_BOX, default=bool((user_input or self.config_entry.options).get(CONF_FOLLOW_BOX))): bool,
             **{
                 vol.Optional(key, description={"suggested_value": (user_input or self.config_entry.options).get(key)}):
                     selector.EntitySelector(selector.EntitySelectorConfig(domain=domains))

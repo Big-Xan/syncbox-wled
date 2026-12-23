@@ -4,7 +4,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.exceptions import HomeAssistantError
 
 from .entity import SyncBoxEntity
-from .room import _layout_lock, _layouts, _notify, commit_room, ORIGINAL_LAYOUT
+from .room import _layout_lock, _layouts, _notify, commit_room, BACKUPS
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -57,9 +57,11 @@ class HueArea(SyncBoxEntity, SelectEntity, RestoreEntity):
             layouts = await _layouts(self.hass, self._entry.entry_id).async_load() or {}
             if option.endswith(" · CUSTOM"):
                 name = option.removesuffix(" · CUSTOM")
-                if name not in layouts or name == ORIGINAL_LAYOUT:
+                if name not in layouts or name in BACKUPS:
                     raise HomeAssistantError("Choose an existing layout.")
                 room = {**layouts[name], "active_copy": name}
+            elif option == self.current_option:
+                return  # already here; keep the placements
             else:
                 sid = next((k for k,v in self._labels.items() if v == option), None)
                 room = {k:v for k,v in engine.room.items()

@@ -3,6 +3,7 @@
 Run with pytest-homeassistant-custom-component on Python 3.13+.
 """
 import asyncio
+import json
 import socket
 from pathlib import Path
 from unittest.mock import patch
@@ -27,6 +28,28 @@ LAYOUT = {"start_corner": "front_right", "direction": "toward_front",
 @pytest.fixture(autouse=True)
 def auto_enable(enable_custom_integrations, socket_enabled):  # noqa: ANN001
     yield
+
+
+@pytest.fixture(autouse=True)
+def isolated_receiver(monkeypatch, request):
+    """Never listen on the LAN: a real sync box nearby would feed its frames into the tests."""
+    from custom_components.syncbox_wled import engine
+
+    async def _open(self):
+        if not request.node.get_closest_marker("loopback_udp"):
+            return
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", engine.PORT))
+        self.transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+            lambda: engine._Listener(self.dispatch), sock=sock)
+
+    monkeypatch.setattr(engine.BoxReceiver, "_open", _open)
+
+
+def test_card_cache_version_matches_manifest():
+    root = Path(__file__).parent.parent / "custom_components" / DOMAIN
+    version = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["version"]
+    assert f"?v={version}" in (root / "room.py").read_text(encoding="utf-8")
 
 
 def _uid_entity(hass, domain, uid):
@@ -89,6 +112,7 @@ async def test_migrate_v1_with_hue(hass):
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.loopback_udp
 async def test_stream_segments_and_lights(hass):
     # Fake WLED: a UDP socket on 127.0.0.1:4048
     wled = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -594,7 +618,10 @@ async def test_layout_snapshots_and_mounting(hass, hass_ws_client):
     assert (await send("layout", name="Before first edit", action="preview"))["room"] == original
     assert not entry.runtime_data.room["snap_height"]
     await send("layout", name="Before first edit", action="delete", valid=False)
-    await send("layout", name="Movie", action="delete")
+    revision = (await send("get"))["revision"]
+    await send("layout", name="Movie", action="delete", preview_revision=revision - 1, valid=False)
+    assert (await send("layout", name="Movie", action="preview"))["room"] == draft
+    await send("layout", name="Movie", action="delete", preview_revision=revision)
     assert (await send("get"))["layouts"] == ["Before first edit"]
     await send("save", room=original)
     assert entry.runtime_data.room == original
@@ -678,7 +705,13 @@ async def test_replace_preview_and_box_numbers(hass, hass_ws_client):
 
     preview = await request(first, "layout", name="Movie", action="preview")
     replacement = dict(as_name="Movie", replace_name="Movie", preview_revision=preview["revision"])
-    updated = dict(original, guides=False)
+    ring = {"id": "loop", "output": "strip", "kind": "path", "mapping": "zones", "cells": [0, 5],
+            "closed": True, "close_led": 88,
+            "ring": {"wall": True, "width": 1, "depth": 1, "locked": True, "facing": 0,
+                     "axis": "horizontal", "start": 0, "reverse": False},
+            "points": [{"x": x, "y": 2, "z": z, "led": led} for x, z, led in
+                       [(1, 1.5, 19), (1.5, 1, 36), (1, .5, 53), (.5, 1, 70)]]}
+    updated = dict(original, guides=False, objects=[ring])
     for invalid in ({"replace_name": "movie"}, {"trial": True}, {"as_name": "Other"},
                     {"as_name": "Before first edit", "replace_name": "Before first edit"},
                     {"as_name": "@area:abc", "replace_name": "@area:abc"}):
@@ -704,6 +737,73 @@ async def test_replace_preview_and_box_numbers(hass, hass_ws_client):
         assert getattr(other.runtime_data, key) != value
     for entry in entries:
         await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_temporary_light_tests_do_not_change_sync_or_fake_reception(hass, hass_ws_client):
+    from custom_components.syncbox_wled.protocol import Frame
+    from custom_components.syncbox_wled.room import async_load_room
+
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data={}, subentries_data=[
+        {"data": {"entity_id": ["light.one"], "region": "all"},
+         "subentry_type": "light", "title": "Lamp", "unique_id": None}])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    ws = await hass_ws_client(hass)
+    engine = entry.runtime_data
+    original = engine.room
+    master = _uid_entity(hass, "switch", f"{entry.entry_id}_sync")
+    output = engine.outputs[0]
+    seq = 0
+
+    async def send(error=None, **fields):
+        nonlocal seq
+        seq += 1
+        await ws.send_json({"id": seq, "entry_id": entry.entry_id, "type": f"{DOMAIN}/room/save",
+                            "room": original, "trial": True, **fields})
+        reply = await ws.receive_json()
+        if error:
+            assert reply["error"]["code"] == error
+            assert not engine.trial
+        else:
+            assert reply["success"], reply
+            return reply["result"]
+
+    await send("invalid", trial=False, trial_mode="rainbow")
+    await send("no_frames")
+    with patch.object(output, "update") as update, patch.object(output, "stop") as stop:
+        assert (await send(trial_mode="rainbow"))["mode"] == "rainbow"
+        engine._tick()
+        zones, cols, rows, _, live = update.call_args.args
+        assert live and (cols, rows) == (6, 4) and len(set(zones)) == 24
+        assert not engine.streaming and engine.frame is None and engine.zones is None
+        output.enabled = False
+        engine._tick()
+        assert not update.call_args.args[-1]
+        output.enabled = True
+        engine.trial["timer"]._callback()
+        await hass.async_block_till_done()
+        stop.assert_awaited_once()
+        assert not engine.trial and engine.room == original
+        await hass.services.async_call("switch", "turn_off", {"entity_id": master}, blocking=True)
+        engine._got_frame(Frame(6, 4, ((255, 0, 0),) * 24), "192.0.2.1")
+        await send("sync_off")
+        await send(trial_mode="temporary_live")
+        engine._tick()
+        assert not engine.enabled and update.call_args.args[-1]
+        assert list(update.call_args.args[0][0]) == [255, 0, 0]
+        await hass.services.async_call("switch", "turn_off", {"entity_id": master}, blocking=True)
+        engine._tick()
+        assert not engine.trial and not engine.enabled and not update.call_args.args[-1]
+        assert engine.room == original == await async_load_room(hass, entry.entry_id)
+        trial = await send(trial_mode="rainbow")
+        await ws.send_json({"id": seq + 1, "entry_id": entry.entry_id, "type": f"{DOMAIN}/room/trial",
+                            "token": trial["token"], "keep": True})
+        result = await ws.receive_json()
+        assert result["success"] and "Before first edit" in result["result"]["layouts"]
+        engine._tick()
+        assert not engine.enabled and not engine.trial and not update.call_args.args[-1]
+        assert engine.room == original == await async_load_room(hass, entry.entry_id)
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_layout_trial_and_selector(hass, hass_ws_client):
@@ -748,7 +848,8 @@ async def test_layout_trial_and_selector(hass, hass_ws_client):
         trial = await send("save", room=draft, trial=True)
         await send("trial",token=trial["token"],keep=True)
         assert (await async_load_room(hass,entry.entry_id))["levels"]=={sid:60}
-    for option, level in [("Configured outputs",100), ("Night · CUSTOM",60)]:
+    # The option already shown keeps the live plan. Moving away from it applies at once.
+    for option, level in [("Configured outputs",60), ("Night · CUSTOM",60), ("Configured outputs",100)]:
         await hass.services.async_call("select","select_option",{"entity_id":select,"option":option},blocking=True)
         assert engine.level(sid)==level
     await hass.config_entries.async_unload(entry.entry_id)
@@ -818,3 +919,146 @@ def test_wled_live_side_calibration():
     assert data[129*3:130*3]==bytes([255,100,0])
     assert data[130*3:]==mapper.render.return_value[130*3:]
     assert render(105) == mapper.render.return_value
+
+
+@pytest.fixture
+async def room_box(hass, hass_ws_client):
+    """One box with a lamp, plus a websocket helper that returns the whole reply."""
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data={}, subentries_data=[
+        {"data": {"entity_id": ["light.one"], "region": "all"}, "subentry_type": "light", "title": "Lamp", "unique_id": None}])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client(hass)
+    seq = 0
+
+    async def send(endpoint, **fields):
+        nonlocal seq
+        seq += 1
+        await ws.send_json({"id": seq, "entry_id": entry.entry_id, "type": f"{DOMAIN}/room/{endpoint}", **fields})
+        return await ws.receive_json()
+
+    base = (await send("get"))["result"]["room"]
+
+    def plan(x):
+        return {**base, "objects": [{"kind": "point", "output": next(iter(entry.subentries)), "id": "a",
+                                     "x": x, "y": 1, "z": 1, "mapping": "zones", "cells": [0]}]}
+
+    yield entry, send, base, plan
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_stale_tab_is_refused_after_a_reload(hass, room_box):
+    entry, send, _, plan = room_box
+    await send("save", room=plan(1), as_name="Movie")
+    old = (await send("layout", name="Movie", action="preview"))["result"]["revision"]
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    new = (await send("layout", name="Movie", action="preview"))["result"]["revision"]
+    replace = {"as_name": "Movie", "replace_name": "Movie"}
+    assert (await send("save", room=plan(2), preview_revision=new, **replace))["success"]
+    assert (await send("save", room=plan(3), preview_revision=old, **replace))["error"]["code"] == "changed"
+    assert (await send("layout", name="Movie", action="delete", preview_revision=old))["error"]["code"] == "changed"
+    assert (await send("layout", name="Movie", action="preview"))["result"]["room"]["objects"][0]["x"] == 2
+
+
+async def test_apply_notices_a_newer_live_layout(hass, room_box):
+    from custom_components.syncbox_wled.room import async_load_room
+    entry, send, _, plan = room_box
+    seen = (await send("get"))["result"]["live_revision"]
+    # Saving a preset elsewhere is no reason to stop an apply.
+    await send("save", room=plan(9), as_name="Other")
+    first = await send("save", room=plan(2), live_revision=seen)
+    assert first["success"] and first["result"]["live_revision"] != seen
+    for extra in ({}, {"trial": True, "trial_mode": "rainbow"}):
+        assert (await send("save", room=plan(3), live_revision=seen, **extra))["error"]["code"] == "live_changed"
+    assert not entry.runtime_data.trial
+    assert (await async_load_room(hass, entry.entry_id))["objects"][0]["x"] == 2
+    assert (await send("save", room=plan(4)))["success"]  # callers without the field keep working
+
+
+async def test_replaced_live_layout_stays_recoverable(hass, room_box):
+    from homeassistant.exceptions import HomeAssistantError
+    from custom_components.syncbox_wled.room import PREVIOUS_LAYOUT, async_load_room
+    entry, send, base, plan = room_box
+    select = _uid_entity(hass, "select", f"{entry.entry_id}_hue_area")
+
+    async def choose(option):
+        await hass.services.async_call("select", "select_option", {"entity_id": select, "option": option}, blocking=True)
+
+    async def live_x():
+        return [o["x"] for o in (await async_load_room(hass, entry.entry_id))["objects"]]
+
+    await send("save", room=base)
+    await send("save", room=plan(1), as_name="Movie")
+    await send("save", room=plan(2))
+    await hass.async_block_till_done()
+    await choose("Configured outputs")  # already selected
+    assert await live_x() == [2]
+    assert PREVIOUS_LAYOUT not in (await send("get"))["result"]["layouts"]
+
+    await choose("Movie · CUSTOM")
+    assert await live_x() == [1]
+    kept = await send("layout", name=PREVIOUS_LAYOUT, action="preview")
+    assert [o["x"] for o in kept["result"]["room"]["objects"]] == [2]
+    await choose("Configured outputs")  # Movie already holds this plan, so the backup is left alone
+    assert await live_x() == []
+    kept = await send("layout", name=PREVIOUS_LAYOUT, action="preview")
+    assert [o["x"] for o in kept["result"]["room"]["objects"]] == [2]
+
+    assert not any(PREVIOUS_LAYOUT in o for o in hass.states.get(select).attributes["options"])
+    with pytest.raises(HomeAssistantError):
+        await hass.data["select"].get_entity(select).async_select_option(f"{PREVIOUS_LAYOUT} · CUSTOM")
+    assert not (await send("layout", name=PREVIOUS_LAYOUT, action="delete"))["success"]
+    assert not (await send("save", room=base, as_name="previous LIVE layout"))["success"]
+    await send("save", room=kept["result"]["room"])
+    assert await live_x() == [2]
+
+
+async def test_box_is_followed_to_a_new_address(hass):
+    from custom_components.syncbox_wled.const import CONF_BOX_IP, CONF_FOLLOW_BOX
+    entry = MockConfigEntry(domain=DOMAIN, version=2, title="Studio", data={}, options={CONF_BOX_IP: "192.0.2.10"})
+    parked = MockConfigEntry(domain=DOMAIN, version=2, data={}, options={CONF_BOX_IP: "192.0.2.12"},
+                             disabled_by=config_entries.ConfigEntryDisabler.USER)
+    for item in (entry, parked):
+        item.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.runtime_data.on_moved is None  # off unless chosen
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(flow["flow_id"], {CONF_BOX_IP: "192.0.2.10", CONF_FOLLOW_BOX: True})
+    await hass.async_block_till_done()
+    engine = entry.runtime_data
+    engine.on_moved("192.0.2.12")  # another entry's box, even though that entry is disabled
+    assert entry.options[CONF_BOX_IP] == "192.0.2.10"
+    engine.on_moved("192.0.2.11")
+    await hass.async_block_till_done()
+    assert dict(entry.options) == {CONF_BOX_IP: "192.0.2.11", CONF_FOLLOW_BOX: True}
+    assert entry.runtime_data is not engine and entry.runtime_data.sources.box_ip == "192.0.2.11"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+def test_a_moved_box_needs_a_single_clear_answer():
+    from custom_components.syncbox_wled.engine import BoxReceiver, SyncEngine
+    receiver = BoxReceiver()
+    den, studio = (SyncEngine(lambda: None, ip, receiver) for ip in ("192.0.2.10", "192.0.2.20"))
+    receiver.engines = {den, studio}
+
+    def hear(start, stop, *ips):
+        for t in range(start, stop):
+            for ip in ips:
+                for engine in receiver.engines:
+                    engine.sources.accept(ip, float(t))
+
+    hear(0, 50, "192.0.2.10", "192.0.2.21")
+    assert receiver.moved_to(studio, 50.0) is None  # not silent for long enough yet
+    hear(50, 70, "192.0.2.10", "192.0.2.21")
+    assert receiver.moved_to(studio, 70.0) == "192.0.2.21"
+    assert receiver.moved_to(den, 70.0) is None
+    hear(70, 95, "192.0.2.10", "192.0.2.21", "192.0.2.30")
+    assert receiver.moved_to(studio, 95.0) is None  # two candidates
+    hear(95, 170, "192.0.2.21")
+    assert receiver.moved_to(studio, 170.0) is None  # both boxes silent: whose is it?
+    hear(170, 175, "192.0.2.10", "192.0.2.21")
+    assert receiver.moved_to(studio, 175.0) == "192.0.2.21"
+    hear(175, 180, "192.0.2.20")
+    assert receiver.moved_to(studio, 180.0) is None  # it came back

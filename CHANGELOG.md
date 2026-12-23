@@ -2,7 +2,7 @@
 
 Published versions follow the GitHub releases.
 
-## Unreleased · 0.6.4 beta 6
+## Unreleased · 0.6.4 beta 8
 
 Changes since 0.6.3. The [room card walkthrough](docs/room-card.md#your-first-layout)
 shows how to try a new mapping while keeping the current one.
@@ -15,17 +15,29 @@ shows how to try a new mapping while keeping the current one.
   addresses and prompts you to pin the first box before adding another.
 * Choose a box in the dashboard editor or switch rooms in the card. The card prompts before
   discarding unsaved edits. Each box stores its own active room, saved layouts and output levels.
+* Optionally follow a box when its address changes. Turn on **Follow this box if its address changes**
+  under **Configure**. It acts only when one box is silent and one unassigned box is broadcasting.
 
 ### Saved layouts and trials
 
-* **Preview** opens a live plan, named layout, Hue reference or protected backup in the editor.
+* Choose a live plan, named layout, Hue reference or protected backup to open it in the editor.
+  The lights stay as they are.
   **Save this layout** stores a named draft without applying it. Add up to five tags, search
   by name or tag, edit tags separately and delete unwanted custom layouts.
-* Save an edited preview under a new name, or confirm replacement of the original by name and box.
-  The integration rejects stale replacements, protected names and changes to an existing Hue reference.
-* **Try on lights** tests the draft during active playback for up to 30 seconds. The box restores
+* Enter any existing custom name to overwrite it, preserving its tags unless edited. The preset list
+  includes Delete on desktop and mobile. Both actions explain their effects and ask for confirmation.
+  Recovery copies and existing Hue references stay protected.
+* Two open dashboards no longer overwrite each other silently. Replacing or deleting a preset from an
+  outdated card is refused, also after a restart. **Apply to lights** asks first if the live layout
+  changed somewhere else.
+* An unsaved live layout is kept as **Previous live layout** whenever another one replaces it.
+* **Try on lights** tests even an unchanged plan for up to 30 seconds. If Screen sync is off,
+  the card asks before sending temporary TV colours. If the box is idle, it offers a still rainbow.
+  Neither changes the switches or reports a simulated TV signal. The integration restores
   the previous plan even if the card closes. Use **Restore now** to stop early or **Keep changes**
-  to make the trial permanent. A trial cannot switch Hue areas.
+  to keep the layout. A trial cannot switch Hue areas.
+* **Live TV colours** explains the need for active playback. Placement explains why a vertical ring
+  looks like a line when viewed from above.
 * **Apply to lights** makes the draft live. The first permanent change saves **Before first edit**.
   Named copies and the active room are stored separately from output configuration.
 
@@ -73,7 +85,8 @@ shows how to try a new mapping while keeping the current one.
 * Apply selected zones to Twinkly and Home Assistant colour lights. Use identification flashes
   to check which physical light corresponds to a point on the plan.
 * The **Hue area or layout** device selector supports immediate changes from Home Assistant
-  and automations. Selecting a plain area clears active placements. Saved copies remain available.
+  and automations. Switching to another plain area clears active placements. Choosing the current
+  one changes nothing. Saved copies remain available.
 
 ### Optional TV controls
 

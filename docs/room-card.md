@@ -26,7 +26,7 @@ The integration serves the card. It works best full width in a sections dashboar
 Start with a lamp or strip that already syncs. To follow along without changing the lights,
 leave **Identify on tap** off and use the still rainbow.
 
-1. **Save a starting point.** Choose **Live layout → Preview**. Select **Save this layout** and give
+1. **Save a starting point.** Open **Live layout** from the list. Select **Save this layout** and give
    it an unused name such as *Original setup*. Keep that copy for later.
 2. **Place a light.** Open **Guided setup** under **Room tools** on a phone or directly above the plan
    on a larger screen. Choose an output under **Add lights → Already connected**. Drag it in
@@ -36,7 +36,7 @@ leave **Identify on tap** off and use the still rainbow.
    For a TV strip, tap the cells in LED order or choose **Perimeter**. On phones, open **Edges** first.
 4. **Balance the room.** Select **Next · Balance**. In **Brightness balance**, try lowering the nearest lamp to 60%.
    Finish the guide, then choose **Save this layout** and change the name to *Movie night*.
-5. **Check your work.** Preview *Original setup*, then *Movie night*. The selected zones and level
+5. **Check your work.** Open *Original setup* from the list, then *Movie night*. The selected zones and level
    should change on the card. To see the result on the lights during playback, use **Try on lights**.
    Let it time out to restore the live plan, or choose **Keep changes**.
 
@@ -49,26 +49,44 @@ The card remembers which sections you collapse while it stays open.
 
 | Control | What changes | Effect on lights |
 | --- | --- | --- |
-| **Preview** | Opens the selected live plan, custom layout, backup or Hue reference in the editor. | None |
+| **Choosing a layout** | Opens that live plan, custom layout, backup or Hue reference in the editor. | None |
 | **Save this layout** | Stores a named copy of the draft, including placements, checked mappings, levels and any Hue reference. | None |
-| **Try on lights** | Tests the whole draft during active sync. A trial must use the current Hue area. | Temporary, up to 30 seconds |
+| **Delete** | Removes one custom preset and its tags after confirmation. The drawing stays open. | None |
+| **Try on lights** | Tests the visible drawing, even without edits. Keep the current Hue area. | Temporary, up to 30 seconds |
 | **Restore now** | Ends a trial early. The timer also works if you close the dashboard. | Returns to the previous plan |
-| **Apply to lights** or **Keep changes** | Makes the draft the active room. The first permanent apply preserves **Before first edit**. | Lasts until changed |
+| **Apply to lights** or **Keep changes** | Makes the draft the active room. The first permanent apply preserves **Before first edit**. Later ones keep an unsaved plan as **Previous live layout**. | Lasts until changed |
 
-To edit a **CUSTOM** layout, select it, choose **Preview** and make your changes. Choose **Save this layout**.
-Keep its name to confirm replacement or enter a new name to keep both versions. Cancelling the confirmation
-leaves your draft open. Use up to five tags to find a saved layout again. Existing tags carry over unless
-you edit them. Give backups and Hue references a new name when saving.
+**Which drawing will I save?** Always the one you can see. If opening another layout asks to discard
+your edits, cancel and save the drawing first.
+
+**Two dashboards open?** If the live layout changed somewhere else, **Apply to lights** asks before
+replacing it. An outdated card cannot overwrite or delete a preset. Open the preset again to continue.
+
+* **Update a preset.** Choose **Save this layout**. Type an existing name or keep the prefilled one.
+  Check the name, box and tags, then confirm **Overwrite preset**. A new name keeps both versions.
+  Matching ignores capitalisation. The preset's tags carry over unless you edit them.
+* **Delete a preset.** Open the [preset list](images/mobile-presets.png), choose **Delete** beside
+  a custom preset and check the name before confirming. You can also use the bin beside the selected
+  preset on desktop. Cancelling either confirmation keeps your work. The live plan, both
+  backups and Hue references are protected. Use a new name if the drawing uses a different Hue reference.
+* **Check a wall ring.** Placement looks straight down, so a vertical ring appears as a line.
+  Switch to **Height** and turn on **Angled view** before redrawing it.
+
+**Try on lights** uses incoming TV colours, even when the card shows the still rainbow.
+If **Screen sync** is off, confirm a temporary test. If the box is idle, you can test a still
+rainbow instead. Both options leave the switches alone. Disabled or muted outputs stay skipped.
+**Keep changes** saves only the plan. The rainbow ends when the test ends.
 
 ### Optional Hue reference
 
-Pick a **HUE REFERENCE** and **Preview** to start a fresh plan from Hue. With **Configured** the bridge positions and existing channel overrides drive the colours. Moving a lamp on the plan stops its position following Hue. Use **Reset position to Hue** to link it again. Choose **Room position** if the new location should also drive colour. For a fixed screen region, use **Screen zones**.
+Choose a **HUE REFERENCE** to start a fresh plan from Hue. With **Configured** the bridge positions and existing channel overrides drive the colours. Moving a lamp on the plan stops its position following Hue. Use **Reset position to Hue** to link it again. Choose **Room position** if the new location should also drive colour. For a fixed screen region, use **Screen zones**.
 
 The integration reads Hue positions again when the area streams. It does not write your room back to Hue.
-If an older layout has no reference, preview it while the right area is active and save under a new name.
+If an older layout has no reference, open it while the right area is active and save under a new name.
 
-> **The device selector applies immediately.** Choosing a plain area under **Hue area or layout**
-> clears the current room placements and restores configured mappings. Use **Save this layout** first.
+> **The device selector applies immediately.** Switching to another plain area under **Hue area or layout**
+> clears the current room placements and restores configured mappings. An unsaved plan is kept as
+> **Previous live layout** until the next one replaces it, so use **Save this layout** for anything you want to keep.
 > Named layouts remain available. A full Home Assistant backup also protects device configuration,
 > switches and original segment definitions.
 
@@ -86,7 +104,7 @@ For a strip using **Screen zones**, **Edges** contains the four side shortcuts a
 
 ### Advanced sync settings
 
-Expand **Sync options → Advanced** to adjust the selected box. These are the existing Home Assistant number controls. Changes take effect immediately across all layouts on that box. Previewing and saving layouts leave them alone.
+Expand **Sync options → Advanced** to adjust the selected box. These are the existing Home Assistant number controls. Changes take effect immediately across all layouts on that box. Opening and saving layouts leave them alone.
 
 * **Smoothing** ranges from 0.05 to 1 in steps of 0.05. The default is 0.6. Lower values fade more gently. At 1, colours change instantly.
 * **Snap threshold** ranges from 10 to 255 in steps of 5. The default is 80. Lower values make smaller colour changes jump instantly. Raise it for smoother fades. It has no effect at smoothing 1 and is independent of the TV and height guides.

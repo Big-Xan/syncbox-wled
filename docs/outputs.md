@@ -73,15 +73,16 @@ To change a preset, reconfigure its Hue area. Leaving the preset checkbox unchec
 ### Switching layouts from Home Assistant
 
 The device’s **Hue area or layout** control and the `select.select_option` action apply a choice immediately.
-Use **Preview** on the room card to inspect a layout first.
+Open a layout in the room card to inspect it first.
 
 | Selection | Effect on the active room |
 | --- | --- |
 | A name ending in **· CUSTOM** | Loads the saved positions, levels, mappings and any linked Hue area. |
-| A plain Hue area | Clears live placements and returns to the configured mappings for that area. |
+| Another plain Hue area | Clears live placements and returns to the configured mappings for that area. |
 | **Configured outputs** on a box without Hue | Clears live placements and returns to the original output settings. |
+| The option already shown | Nothing. |
 
-Named copies remain in the library. Save the current plan first if you want to return to it.
+Named copies remain in the library. An unsaved plan is kept once, as **Previous live layout** in the room card.
 
 ## Twinkly
 

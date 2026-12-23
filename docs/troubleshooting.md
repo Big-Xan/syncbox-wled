@@ -19,16 +19,34 @@ and any exclusions for the active Hue area.
 ## My placements disappeared after switching a Hue area
 
 The device selector applies the area immediately. Open the room card, select a saved layout
-and choose **Preview**. Check the lights and levels, then choose **Apply to lights** to restore it.
-If you have no named copy, preview **Before first edit** to check what it contains.
+and check the lights and levels, then choose **Apply to lights** to restore it.
+If you have no named copy, open **Previous live layout** or **Before first edit** to check what they contain.
 
 ## Lights flicker, even with the picture paused
 
 If several boxes are broadcasting, reserve a different IP address for each. Set **Sync box IP address** in each entry’s **Configure** menu and check that different boxes are not driving the same output.
 
+## Sync stopped after the box got a new address
+
+Open **Configure** on the box’s entry and pick the address it uses now. To avoid it next time, reserve the
+address in your router or turn on [Follow this box if its address changes](setup.md#2-install-and-add-the-integration).
+
 ## The rainbow stays still
 
-This is the default preview. Enable **Live TV colours** under **Screen mapping** during playback. For a temporary test on hardware, change the draft and use **Try on lights** with the current area streaming.
+The rainbow is the default preview. Select the right box, enable Wi-Fi sync in its app, play
+video and turn on **Screen mapping → Live TV colours**. The card falls back to the rainbow
+when no colours arrive.
+
+## Try on lights
+
+**Streaming** means Home Assistant is receiving colours. **Screen sync** controls whether it
+sends them to lights. If the switch is off, **Try on lights** asks before temporarily sending
+TV colours. If no colours arrive, you can confirm a still rainbow test instead. Neither changes
+your switches. Check each output's Sync switch, level and placement if it stays dark.
+
+You can try a finished plan without moving anything. Finish or cancel
+an open wall or strip drawing first. A trial cannot switch Hue areas. If the card shows another
+area, save the draft under a new name before opening a layout for the active area.
 
 ## The card shows "Configuration error" or an old version
 
