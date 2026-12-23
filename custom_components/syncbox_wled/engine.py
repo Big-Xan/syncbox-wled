@@ -24,10 +24,50 @@ class _Listener(asyncio.DatagramProtocol):
             self._on_frame(frame, addr[0])
 
 
+class BoxReceiver:
+    """One UDP binding per HA instance. Each engine filters by sender."""
+
+    def __init__(self) -> None:
+        self.engines: set[SyncEngine] = set()
+        self.transport = None
+        self.lock = asyncio.Lock()
+
+    async def attach(self, engine: SyncEngine) -> None:
+        async with self.lock:
+            if not self.engines:
+                await self._open()
+            self.engines.add(engine)
+
+    async def _open(self) -> None:
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        try:
+            sock.bind(("", PORT))
+            self.transport, _ = await loop.create_datagram_endpoint(lambda: _Listener(self.dispatch), sock=sock)
+        except BaseException:
+            sock.close()
+            raise
+
+    def dispatch(self, frame: Frame, ip: str) -> None:
+        for engine in self.engines:
+            engine._got_frame(frame, ip)
+
+    def detach(self, engine: SyncEngine) -> None:
+        self.engines.discard(engine)
+        if not self.engines and self.transport:
+            self.transport.close()
+            self.transport = None
+
+
 class SyncEngine:
     """One engine per sync box: receives, smooths, and feeds every output."""
 
-    def __init__(self, on_status: Callable[[], None], box_ip: str | None = None) -> None:
+    def __init__(self, on_status: Callable[[], None], box_ip: str | None = None,
+                 receiver: BoxReceiver | None = None) -> None:
         self._on_status = on_status
         self.sources = SourceFilter(box_ip)
         self._warned: set[str] = set()
@@ -44,7 +84,16 @@ class SyncEngine:
         self.rate = 0.0
         self._rx_count = 0
         self._cur: list[list[float]] | None = None
-        self._rx_transport: asyncio.DatagramTransport | None = None
+        self.receiver = receiver or BoxReceiver()
+        self.presets: dict[str, dict[str, int]] = {}
+        self.area: str | None = None
+        self.layout_names = []
+        self.trial = None
+        self.balance = 1.0
+        self.tv_reference = None
+        self.tv_flags = {"start_with_tv": False, "stop_with_tv": False, "follow_brightness": False}
+        self._changing = False
+        self._area_lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
 
     def output(self, subentry_id: str):  # noqa: ANN201
@@ -70,17 +119,14 @@ class SyncEngine:
         return average(f.zones)
 
     async def start(self) -> None:
+        await self.receiver.attach(self)
         loop = asyncio.get_running_loop()
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if hasattr(socket, "SO_REUSEPORT"):
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.bind(("", PORT))
-        self._rx_transport, _ = await loop.create_datagram_endpoint(lambda: _Listener(self._got_frame), sock=sock)
         self._task = loop.create_task(self._run(), name="syncbox_wled engine")
 
     async def stop(self) -> None:
+        if self.trial:
+            self.trial["timer"].cancel()
+            self.trial = None
         if self._task:
             self._task.cancel()
             try:
@@ -93,8 +139,30 @@ class SyncEngine:
                 o.close()
             except Exception:  # noqa: BLE001 - never block unload
                 _LOGGER.exception("stopping output %s", o.title)
-        if self._rx_transport:
-            self._rx_transport.close()
+        self.receiver.detach(self)
+
+    def level(self, sid: str) -> int:
+        if sid in self.presets:
+            return 100 if sid == self.area else 0
+        base = self.presets.get(self.area, {}).get(sid, 100)
+        if self.room and self.room.get("area_ref", self.area) == self.area:
+            return self.room.get("levels", {}).get(sid, base)
+        return base
+
+    async def select_area(self, sid: str) -> None:
+        async with self._area_lock:
+            if sid == self.area:
+                return
+            self._changing = True
+            try:
+                for output in self.outputs:
+                    key = output.subentry_id
+                    if key == self.area or (self.level(key) and not self.presets[sid].get(key, 100)):
+                        await output.stop()
+                self.area = sid
+            finally:
+                self._changing = False
+            self._on_status()
 
     def _got_frame(self, frame: Frame, ip: str) -> None:
         now = time.monotonic()
@@ -128,9 +196,10 @@ class SyncEngine:
         f = self.frame
         cols, rows = (f.cols, f.rows) if f else (0, 0)
         for o in self.outputs:
-            live = bool(have and self.enabled and o.enabled and not o.idle)
+            level = self.level(o.subentry_id)
+            live = bool(have and self.enabled and o.enabled and not o.idle and level and not self._changing)
             try:
-                o.update(self._cur, cols, rows, self.brightness / 100.0 * o.brightness / 100.0, live)
+                o.update(self._cur, cols, rows, self.balance * self.brightness / 100.0 * o.brightness / 100.0 * level / 100, live)
             except Exception:  # noqa: BLE001 - one bad output must not stop the others
                 _LOGGER.exception("output %s failed", o.title)
 

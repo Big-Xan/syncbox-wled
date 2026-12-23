@@ -11,7 +11,7 @@ from .hue_stream import HueStream, HueStreamError
 from .outputs import OutputBase
 from .protocol import RGB
 from .regions import average, region_cells
-from .roommap import sample
+from .roommap import sample_source
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -26,6 +26,24 @@ def channel_zone(x: float, z: float, cols: int, rows: int) -> tuple[int, int]:
     return row, col
 
 
+def strip_groups(channels: list[dict]) -> dict[str, list[int]]:
+    """Only group separately addressable segments of one entertainment service."""
+    services = {}
+    for channel in channels:
+        members = channel.get("members", [])
+        if len(members) != 1 or not isinstance(members[0].get("index"), int):
+            continue
+        member = members[0]
+        channel_id = channel["channel_id"] if "channel_id" in channel else channel["channel"]
+        services.setdefault(member["service"]["rid"], []).append((member["index"], channel_id))
+    return {rid: [ch for _, ch in sorted(items)] for rid, items in services.items()
+            if len(items) > 1 and sorted(i for i, _ in items) == list(range(len(items)))}
+
+
+def member_key(channel):
+    return "|".join(sorted(f"{m['service']['rid']}:{m.get('index', 0)}" for m in channel.get("members", [])))
+
+
 class HueOutput(OutputBase):
     def __init__(self, subentry_id: str, title: str, session: aiohttp.ClientSession, host: str, app_key: str,
                  client_key: str, config_id: str, overrides: dict[int, str] | None = None) -> None:
@@ -38,8 +56,18 @@ class HueOutput(OutputBase):
         self.config_id = config_id
         self._stream: HueStream | None = None
         self._channels: dict[int, tuple[float, float]] = {}  # id -> (x, z)
+        self.strips = {}
+        self._live_strips = {}
+        self.positions = {}
+        self._refresh_task = None
+        self._refresh_after = 0.0
+        self.expected_strips = {}
+        self.gains = {}
+        self.expected = {}
+        self.members = {}
+        self.identify_channels = set()
         self.channel_info: list[dict] = []  # for the room card: id, name, Hue position
-        self._connecting = False
+        self._pending: asyncio.Task | None = None
         self._last_send = 0.0
         self._last_data = 0.0
         self._retry_after = 0.0
@@ -53,12 +81,28 @@ class HueOutput(OutputBase):
                                          timeout=aiohttp.ClientTimeout(total=5)) as r:
             return await r.json(content_type=None)
 
+    def _set_channels(self, channels):
+        positions = {c["channel_id"]: c["position"] for c in channels}
+        members = {c["channel_id"]: member_key(c) for c in channels}
+        mapped = {ch: (p["x"], p["z"]) for ch,p in positions.items()}
+        self._live_strips = strip_groups(channels)
+        self.members, self.positions, self._channels = members, positions, mapped
+        self._refresh_after = time.monotonic() + 30
+
+    async def _refresh_positions(self):
+        """Read positions without starting or interrupting an entertainment stream."""
+        try:
+            cfg = (await self._api("GET"))["data"][0]
+            if self.active:
+                self._set_channels(cfg["channels"])
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError, TypeError) as err:
+            _LOGGER.debug("Keeping last Hue positions after refresh failed: %s", err)
+
     async def _start(self) -> None:
-        self._connecting = True
         try:
             info = await self._api("GET")
             cfg = info["data"][0]
-            self._channels = {c["channel_id"]: (c["position"]["x"], c["position"]["z"]) for c in cfg["channels"]}
+            self._set_channels(cfg["channels"])
             await self._api("PUT", {"action": "start"})
             stream = HueStream(self.host, self._app_key, self._client_key, self.config_id)
             await asyncio.get_running_loop().run_in_executor(None, stream.connect)
@@ -71,9 +115,15 @@ class HueOutput(OutputBase):
             self._retry_after = time.monotonic() + 15
             _LOGGER.warning("Hue entertainment start failed: %s", self.error)
         finally:
-            self._connecting = False
+            self._pending = None
 
     async def stop(self) -> None:
+        if self._pending:
+            await self._pending
+        if self._refresh_task:
+            self._refresh_task.cancel()
+            await asyncio.gather(self._refresh_task, return_exceptions=True)
+            self._refresh_task = None
         if self._stream:
             self._stream.close()
             self._stream = None
@@ -95,22 +145,34 @@ class HueOutput(OutputBase):
         if not streaming:
             return
         if not self._stream:
-            if not self._connecting and now >= self._retry_after:
-                asyncio.get_running_loop().create_task(self._start())
+            if not self._pending and now >= self._retry_after:
+                self._pending = asyncio.get_running_loop().create_task(self._start())
             return
+        if self.active and now >= self._refresh_after and (not self._refresh_task or self._refresh_task.done()):
+            self._refresh_after = now + 30
+            self._refresh_task = asyncio.create_task(self._refresh_positions())
         if now - self._last_send < 1 / HUE_FPS:
             return
         self._last_send = now
         frame: dict[int, RGB] = {}
         for ch, (x, z) in self._channels.items():
-            if self.room and ch in self.room:
-                v = sample(zones, cols, rows, *self.room[ch])
+            matched = not self.expected.get(ch) or self.expected[ch] == self.members.get(ch)
+            if expected := self.expected_strips.get(ch):
+                matched = self._live_strips.get(expected[0]) == expected[1]
+            strip = self.strips.get(ch) if matched else None
+            if strip and self._live_strips.get(strip[0]) == strip[1]:
+                v = sample_source(zones, cols, rows, strip[2])
+            elif matched and self.room and ch in self.room:
+                v = sample_source(zones, cols, rows, self.room[ch])
             elif ch in self.overrides:
                 v = average(zones, region_cells(self.overrides[ch], cols, rows))
             else:
                 r, c = channel_zone(x, z, cols, rows)
                 v = zones[r * cols + c]
-            frame[ch] = tuple(min(255, int(v[i] * brightness)) for i in range(3))  # type: ignore[assignment]
+            if ch in self.identify_channels and (pulse := self.pulse(now)):
+                v = tuple(c*pulse for c in (255, 235, 186))
+            gain = self.gains.get(ch, 100) / 100 if matched else 1
+            frame[ch] = tuple(min(255, int(v[i] * brightness * gain)) for i in range(3))  # type: ignore[assignment]
         try:
             self._stream.send(frame)
         except OSError as err:
@@ -133,7 +195,7 @@ class HueOutput(OutputBase):
                     if svc["rtype"] == "entertainment":
                         names[svc["rid"]] = dev["metadata"]["name"]
             self.channel_info = [{
-                "channel": c["channel_id"],
+                "channel": c["channel_id"], "members": c.get("members", []),
                 "name": ", ".join(names.get(m["service"]["rid"], "?") for m in c.get("members", [])) or f"Channel {c['channel_id']}",
                 "position": c["position"],
             } for c in cfg["channels"]]

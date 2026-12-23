@@ -128,3 +128,61 @@ def test_tv_angled_in_corner():
     ul = to_uv({"x": 4, "y": 0, "z": 1.25}, room)[0]
     ur = to_uv({"x": 0, "y": 4, "z": 1.25}, room)[0]
     assert ul == pytest.approx(1 - ur) and ul > 0.5
+
+
+def test_tv_guide_matches_parser():
+    import json
+    from pathlib import Path
+    from xml.etree import ElementTree
+    from syncbox_wled.regions import parse_segments
+
+    component = Path(__file__).parents[1] / "custom_components" / "syncbox_wled"
+    strings = json.loads((component / "strings.json").read_text(encoding="utf8"))
+    assert strings == json.loads((component / "translations/en.json").read_text(encoding="utf8"))
+    guide = strings["config_subentries"]["wled"]["step"]["segments"]["description"]
+    segments = parse_segments(guide.split(chr(96) * 3)[1], 300)
+    assert [s.target for s in segments] == ["left B>T", "top L>R", "right T>B", "bottom R>L"]
+    assert [i for s in segments for i in range(s.first, s.last + 1)] == list(range(300))
+    diagram = " ".join(ElementTree.parse(component / "frontend/segments.svg").getroot().itertext())
+    assert all(f"{s.first}-{s.last} {s.target}" in diagram for s in segments)
+
+
+def test_viewer_and_outline():
+    from syncbox_wled.roommap import to_uv, validate_plan, gradient
+    room={"width":6,"depth":5,"height":3,"viewer":{"x":4,"y":3},
+          "walls":[{"x":0,"y":0},{"x":6,"y":0},{"x":6,"y":3},{"x":0,"y":3}]}
+    validate_plan(room)
+    assert to_uv({"x":4,"y":3,"z":3}, room) == (0.5,1.0)
+    assert to_uv({"x":3,"y":0,"z":1.5},room) == (0.5,0.5)
+    assert gradient([1,2,3,4],1,2).cells == (3,4)
+
+
+def test_closed_ring_and_sampling():
+    from syncbox_wled.roommap import ring_source, sample_source, choose_colour
+    zones = [(0,0,0), (240,120,60)] + [(0,0,0)]*22
+    ring = dict(start=270, reverse=False, axis="horizontal")
+    def rgb(i):
+        return sample_source(zones, 6, 4, ring_source([0,1], i, 530, ring))
+    assert rgb(0) == zones[0] and rgb(265) == zones[1]
+    assert abs(rgb(529)[0]-rgb(1)[0]) < .001
+    ring.update(axis="around", start=0)
+    assert rgb(0)==zones[0] and rgb(265)==zones[1]
+    ring.update(axis="vertical", reverse=True)
+    assert rgb(0)==zones[0] and rgb(265)==zones[1]
+    values = [(80,30,30), (85,30,30), (250,250,250), (255,0,0)]
+    assert choose_colour(values, "brightest") == values[2]
+    assert choose_colour(values, "vibrant") == values[3]
+    assert choose_colour(values, "dominant") == values[1]
+
+
+def test_frame_calibration_uses_exact_boundaries():
+    from syncbox_wled.roommap import ring_source, sample_source
+    ring=dict(frame=True, width=2,depth=1,start=0,reverse=False,axis="horizontal",
+              breaks=[10,40,70,120])
+    zones=[(200,0,0),(0,200,0)]+[(0,0,0)]*22
+    def colour(i):
+        return sample_source(zones,6,4,ring_source([0,1],i,150,ring))
+    assert colour(0)==zones[0] and colour(30)==zones[1]
+    assert colour(60)==zones[1] and colour(110)==zones[0]
+    ring["reverse"]=True
+    assert colour(30)==zones[0] and colour(60)==zones[1]

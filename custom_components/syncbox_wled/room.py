@@ -1,7 +1,10 @@
 """Room placements: storage, applying them to outputs, and the websocket API used by the room card."""
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from uuid import uuid4
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -14,9 +17,13 @@ from types import MappingProxyType
 
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
+from .discovery import wled_names
+from .regions import LayoutError, parse_segments, region_cells
+from .roommap import segment_plan, strip_sources, validate_plan, ring_source
 from .const import (
     CONF_ENTITIES, CONF_HOST, CONF_LED_COUNT, CONF_MODE, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS,
     CONF_TRANSITION, DOMAIN, SUB_HUE, SUB_LIGHT, SUB_TWINKLY, SUB_WLED,
@@ -25,7 +32,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 CARD_URL = f"/{DOMAIN}/syncbox-room-card.js"
-DEFAULT_ROOM = {"width": 5.0, "depth": 4.0, "height": 2.5, "objects": []}
+DEFAULT_ROOM = {"width": 5.0, "depth": 4.0, "height": 2.5, "objects": [], "pause_unplaced": False, "preserve_segments": True}
 LIVE_INTERVAL = 0.1  # s between live colour pushes to the card
 
 
@@ -33,49 +40,152 @@ def _store(hass: HomeAssistant, entry_id: str) -> Store:
     return Store(hass, 1, f"{DOMAIN}.room.{entry_id}")
 
 
+ORIGINAL_LAYOUT = "Before first edit"
+
+
+def _layouts(hass, entry_id: str) -> Store:
+    """Saved layouts are separate from the live room and from output configuration."""
+    return Store(hass, 1, f"{DOMAIN}.layouts.{entry_id}")
+
+
+_TAGS = vol.All([vol.All(str, vol.Length(min=1, max=18))], vol.Length(max=5), vol.Unique())
+
+
+def tag_list(layouts):
+    return {name: plan.get("tags", []) for name, plan in layouts.items() if name != ORIGINAL_LAYOUT}
+
+
+def _layout_lock(hass, entry_id: str) -> asyncio.Lock:
+    return hass.data.setdefault((DOMAIN, "layouts", entry_id), asyncio.Lock())
+
+
 async def async_load_room(hass: HomeAssistant, entry_id: str) -> dict:
-    return await _store(hass, entry_id).async_load() or dict(DEFAULT_ROOM)
+    return await _store(hass, entry_id).async_load() or {**DEFAULT_ROOM, 'objects': []}
 
 
 def apply_room(engine, room: dict) -> None:  # noqa: ANN001
     """Point every output at its room placement (or back at its configured mapping)."""
     from .hue_output import HueOutput
     from .outputs import LightOutput, WledOutput
-    from .roommap import RoomRenderer, objects_for, path_leds, path_points, to_uv
+    from .roommap import RoomRenderer, objects_for, path_leds, path_points, source_for
 
     has_layout = bool(room and room.get("objects"))
     for out in engine.outputs:
         objs = objects_for(room, out.subentry_id)
-        out.idle = has_layout and not objs  # with a room layout, only placed outputs run
+        out.idle = has_layout and not objs and room.get("pause_unplaced", True)
+        out.placed = bool(objs)
+        # Baseline remains in the subentry. Only an explicit local override
+        # changes sampling. Missing mode means a pre-beta-2 spatial layout.
+        if isinstance(out, HueOutput):
+            objs = [o for o in objs if o.get("area", out.config_id) == out.config_id]
+            out.gains, out.expected, out.expected_strips = {}, {}, {}
+            for obj in objs:
+                for ch in obj.get("channels") or [obj.get("channel")]:
+                    out.gains[ch] = obj.get("gain", 100)
+                    if obj.get("service"):
+                        out.expected_strips[ch] = (obj["service"], obj["channels"])
+                    if obj.get("member"):
+                        out.expected[ch] = obj["member"]
+        objs = [o for o in objs if o.get("mapping") != "configured"]
         if isinstance(out, WledOutput):
-            leds = [led for o in objs if o.get("kind") == "path" and len(o.get("points", [])) >= 2
-                    for led in path_leds(path_points(o), room)]
-            out.room = RoomRenderer(leds, out.led_count) if leds else None
+            leds = []
+            for obj in objs:
+                if obj.get("mapping") == "advanced":
+                    try:
+                        sources = strip_sources(obj, room, out.led_count)
+                    except LayoutError:
+                        continue  # controller resized, fall back to the configured mapper
+                    leds.extend((i, source, None) for i, source in sources.items())
+                elif obj.get("kind") == "path":
+                    cells = obj.get("cells") if obj.get("mapping") == "zones" else None
+                    if cells and (ring := obj.get("ring")):
+                        ids = [p["led"] for p in path_points(obj)]
+                        first, last = min(ids), max(ids)
+                        leds.extend((i, ring_source(cells, i-first, last-first+1, ring), None)
+                                    for i in range(first, min(last+1, out.led_count)))
+                    else:
+                        leds.extend(path_leds(path_points(obj), room, cells))
+            fallback = out.mapper if room.get("preserve_segments", False) or any(
+                obj.get("mapping") in ("zones", "advanced") for obj in objs) else None
+            out.room = RoomRenderer(leds, out.led_count, fallback) if leds else None
         elif isinstance(out, HueOutput):
-            uv = {int(o["channel"]): to_uv(o, room) for o in objs if o.get("kind") == "point" and o.get("channel") is not None}
+            out.strips = {}
+            for obj in objs:
+                if obj.get("service") and (channels := obj.get("channels")):
+                    sources = strip_sources(obj, room, len(channels))
+                    for i, ch in enumerate(channels):
+                        if i in sources:
+                            out.strips[ch] = (obj["service"], channels, sources[i])
+            uv = {int(o["channel"]): source_for(o, room) for o in objs
+                  if o.get("kind") == "point" and o.get("channel") is not None}
             out.room = uv or None
         elif isinstance(out, LightOutput):
             pts = [o for o in objs if o.get("kind") == "point"]
-            out.room = to_uv(pts[0], room) if pts else None
+            out.room = source_for(pts[0], room) if pts else None
         elif getattr(out, "coords", None) is not None:  # Twinkly: keep the placement, LEDs are mapped from it
             pts = [o for o in objs if o.get("kind") == "point"]
             out.room = (pts[0], room) if pts else None
 
 
 # --------------------------------------------------------------------------- setup (once per HA)
+async def _register_card(hass: HomeAssistant) -> None:
+    """Use Lovelace storage when available, with the frontend loader as fallback."""
+    from homeassistant.components.frontend import add_extra_js_url
+
+    lovelace = hass.data.get("lovelace")
+    resources = (lovelace.get("resources") if isinstance(lovelace, dict)
+                 else getattr(lovelace, "resources", None))
+    url = f"{CARD_URL}?v=0.6.4b6"
+    try:
+        if resources is not None:
+            if hasattr(resources, "async_get_info"):
+                await resources.async_get_info()
+            for item in resources.async_items():
+                if item["url"].split("?")[0] == CARD_URL:
+                    if hasattr(resources, "async_update_item") and item["url"] != url:
+                        await resources.async_update_item(item["id"], {"url": url, "res_type": "module"})
+                    return
+            if hasattr(resources, "async_create_item"):
+                await resources.async_create_item({"res_type": "module", "url": url})
+                return
+    except Exception:
+        _LOGGER.warning("Unable to register room card resource, using frontend loader", exc_info=True)
+    add_extra_js_url(hass, url)
+
+
 async def async_setup_room_api(hass: HomeAssistant) -> None:
     if hass.data.get(f"{DOMAIN}_room_api"):
         return
     hass.data[f"{DOMAIN}_room_api"] = True
-    await hass.http.async_register_static_paths(
-        [StaticPathConfig(CARD_URL, str(Path(__file__).parent / "frontend" / "syncbox-room-card.js"), False)])
+    assets = Path(__file__).parent / "frontend"
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(CARD_URL, str(assets / "syncbox-room-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/segments.svg", str(assets / "segments.svg"), False),
+    ])
     if "frontend" in hass.config.components:
-        from homeassistant.components.frontend import add_extra_js_url
-        add_extra_js_url(hass, CARD_URL)
+        await _register_card(hass)
+    websocket_api.async_register_command(hass, ws_segments)
+    websocket_api.async_register_command(hass, ws_boxes)
     websocket_api.async_register_command(hass, ws_get)
     websocket_api.async_register_command(hass, ws_save)
+    websocket_api.async_register_command(hass, ws_trial)
+    websocket_api.async_register_command(hass, ws_identify)
+    websocket_api.async_register_command(hass, ws_layout)
     websocket_api.async_register_command(hass, ws_live)
     websocket_api.async_register_command(hass, ws_add_output)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/boxes"})
+@callback
+def ws_boxes(hass: HomeAssistant, connection, msg: dict) -> None:
+    connection.send_result(msg["id"], boxes(hass))
+
+
+def boxes(hass):
+    return [
+        {"id": e.entry_id, "name": e.title, "ip": e.runtime_data.sources.box_ip}
+        for e in hass.config_entries.async_entries(DOMAIN) if e.state is ConfigEntryState.LOADED
+    ]
 
 
 def _entry(hass: HomeAssistant, entry_id: str | None):  # noqa: ANN202
@@ -88,6 +198,7 @@ def _entry(hass: HomeAssistant, entry_id: str | None):  # noqa: ANN202
 async def _describe_outputs(hass: HomeAssistant, entry, room: dict) -> list[dict]:  # noqa: ANN001
     from . import layout_from
     from .roommap import loop_object
+    from .hue_output import channel_zone, strip_groups, member_key
 
     w, d, h = room["width"], room["depth"], room["height"]
     outs: list[dict] = []
@@ -99,20 +210,32 @@ async def _describe_outputs(hass: HomeAssistant, entry, room: dict) -> list[dict
         if sub.subentry_type == SUB_WLED:
             n = int(sub.data[CONF_LED_COUNT])
             item["led_count"] = n
+            if sub.data.get(CONF_MODE) == "segments":
+                item["segments"] = sub.data.get(CONF_SEGMENTS, "")
             if sub.data.get(CONF_MODE, "loop") == "loop":
                 item["suggest"] = [loop_object(layout_from(sub.data), room)]
             else:
                 item["suggest"] = [{"kind": "path", "points": [{"x": 0.0, "y": 0.0, "z": h, "led": 0},
                                                                {"x": w, "y": 0.0, "z": h, "led": n - 1}]}]
         elif sub.subentry_type == SUB_HUE:
-            chans = out.channel_info or await out.fetch_channels()
-            item["channels"] = chans
+            chans = await out.fetch_channels()
+            item["levels"] = entry.runtime_data.presets.get(sid, {})
+            item["area"] = out.config_id
+            item["strips"] = strip_groups(chans)
+            item["channels"] = []
+            for c in chans:
+                pos = c["position"]
+                row, col = channel_zone(pos["x"], pos["z"], 6, 4)
+                ch = c["channel"]
+                cells = region_cells(out.overrides[ch], 6, 4) if ch in out.overrides else [row * 6 + col]
+                item["channels"].append({"name": c["name"], "channel": ch, "member": member_key(c), "override": ch in out.overrides, "position": pos, "cells": cells})
             item["suggest"] = [{"kind": "point", "channel": c["channel"],
                                 "x": round((c["position"]["x"] + 1) / 2 * w, 2),
                                 "y": round((1 - c["position"]["y"]) / 2 * d, 2),
                                 "z": round((c["position"]["z"] + 1) / 2 * h, 2)} for c in chans]
         elif sub.subentry_type == SUB_LIGHT:
             item["entities"] = list(sub.data.get(CONF_ENTITIES, []))
+            item["cells"] = region_cells(sub.data[CONF_REGION], 6, 4)
             item["suggest"] = [{"kind": "point", "channel": None, "x": w / 2, "y": d / 2, "z": 1.0}]
         elif sub.subentry_type == SUB_TWINKLY:
             item["led_count"] = out.led_count or None
@@ -128,8 +251,17 @@ async def ws_get(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: A
     if entry is None:
         connection.send_error(msg["id"], "not_found", "No loaded Sync Box entry")
         return
-    room = await async_load_room(hass, entry.entry_id)
-    connection.send_result(msg["id"], {"entry_id": entry.entry_id, "title": entry.title, "room": room,
+    async with _layout_lock(hass, entry.entry_id):
+        room = await async_load_room(hass, entry.entry_id)
+        layouts = await _layouts(hass, entry.entry_id).async_load() or {}
+        names = list(layouts)
+    registry = er.async_get(hass)
+    numbers = {key: registry.async_get_entity_id("number", DOMAIN, f"{entry.entry_id}_{key}")
+               for key in ("smoothing", "snap")}
+    connection.send_result(msg["id"], {"entry_id": entry.entry_id, "title": entry.title, "room": room, "layouts": names,
+                                       "numbers": numbers,
+                                       "tags": tag_list(layouts), "boxes": boxes(hass), "area": entry.runtime_data.area,
+                                       "revision": getattr(entry.runtime_data, "revision", 0),
                                        "outputs": await _describe_outputs(hass, entry, room),
                                        "candidates": _candidates(hass, entry)})
 
@@ -139,12 +271,12 @@ COLOUR_MODES = {"hs", "xy", "rgb", "rgbw", "rgbww"}
 
 def _candidates(hass: HomeAssistant, entry) -> dict:  # noqa: ANN001
     """Every WLED controller and every colour light in Home Assistant (any area) not already driven by this sync box."""
-    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+    from homeassistant.helpers import area_registry as ar, device_registry as dr
 
     used_hosts = {s.data.get(CONF_HOST) for s in entry.subentries.values() if s.subentry_type in (SUB_WLED, SUB_TWINKLY)}
     used_lights = {e for s in entry.subentries.values() if s.subentry_type == SUB_LIGHT for e in s.data.get(CONF_ENTITIES, [])}
-    wled = [{"host": e.data["host"], "title": e.title} for e in hass.config_entries.async_entries("wled")
-            if e.data.get("host") and e.data["host"] not in used_hosts]
+    used_lights.update(entry.options.get(k) for k in ("tv_sync", "tv_brightness"))
+    wled = [{"host": host, "title": name} for host, name in wled_names(hass).items() if host not in used_hosts]
     twinkly = [{"host": e.data["host"], "title": e.title} for e in hass.config_entries.async_entries("twinkly")
                if e.data.get("host") and e.data["host"] not in used_hosts]
     ents, devs, areas = er.async_get(hass), dr.async_get(hass), ar.async_get(hass)
@@ -186,7 +318,7 @@ async def ws_add_output(hass: HomeAssistant, connection, msg: dict) -> None:  # 
         n = int(info.get("leds", {}).get("count", 0))
         sub = ConfigSubentry(data=MappingProxyType({CONF_HOST: host, CONF_LED_COUNT: n, CONF_MODE: "segments",
                                                     CONF_SEGMENTS: f"0-{max(0, n - 1)} all"}),
-                             subentry_type=SUB_WLED, title=info.get("name", host), unique_id=None)
+                             subentry_type=SUB_WLED, title=wled_names(hass).get(host) or info.get("name") or host, unique_id=None)
     elif msg["kind"] == SUB_TWINKLY:
         from .config_flow import _twinkly_info
 
@@ -200,6 +332,9 @@ async def ws_add_output(hass: HomeAssistant, connection, msg: dict) -> None:  # 
                              subentry_type=SUB_TWINKLY, title=info.get("device_name") or host, unique_id=None)
     else:
         ids = [e for e in msg.get("entity_id") or [] if hass.states.get(e)]
+        if any(entry.options.get(k) in ids for k in ("tv_sync", "tv_brightness")):
+            connection.send_error(msg["id"], "invalid", "A TV control cannot also be a sync output.")
+            return
         if not ids:
             connection.send_error(msg["id"], "invalid", "Pick at least one light")
             return
@@ -211,10 +346,46 @@ async def ws_add_output(hass: HomeAssistant, connection, msg: dict) -> None:  # 
     connection.send_result(msg["id"], {"output": sub.subentry_id, "title": sub.title})
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/room/segments",
+    vol.Required("count"): vol.All(int, vol.Range(min=1, max=100000)),
+    vol.Required("text"): vol.All(str, vol.Length(max=8192)),
+})
+@callback
+def ws_segments(hass, connection, msg) -> None:
+    try:
+        plan = segment_plan(msg["text"], msg["count"])
+    except (LayoutError, ValueError) as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    connection.send_result(msg["id"], plan)
+
+
+_XY = vol.Schema({vol.Required("x"): vol.Coerce(float), vol.Required("y"): vol.Coerce(float)})
 _POINT = vol.Schema({vol.Required("x"): vol.Coerce(float), vol.Required("y"): vol.Coerce(float),
                      vol.Required("z"): vol.Coerce(float), vol.Optional("led"): vol.Coerce(int)}, extra=vol.ALLOW_EXTRA)
 _OBJECT = vol.Schema({
     vol.Required("id"): str, vol.Required("output"): str, vol.Required("kind"): vol.In(["point", "path"]),
+    vol.Optional("cells"): vol.All([vol.All(int, vol.Range(min=0, max=23))], vol.Length(max=24), vol.Unique()),
+    vol.Optional("follow_tv"): bool,
+    vol.Optional("inherit"): bool,
+    vol.Optional("member"): str,
+    vol.Optional("gain"): vol.All(int, vol.Range(min=0, max=100)),
+    vol.Optional("sampling"): vol.In(["average", "dominant", "brightest", "vibrant"]),
+    vol.Optional("ring"): {
+        vol.Optional("breaks"): vol.All([vol.All(int, vol.Range(min=0,max=99999))], vol.Length(min=4,max=4)),
+        vol.Optional("frame"): bool, vol.Optional("locked"): bool,
+        vol.Optional("wall"): bool, vol.Optional("facing"): vol.All(vol.Coerce(float), vol.Range(min=0,max=360)),
+        vol.Required("axis"): vol.In(["horizontal", "vertical", "around"]),
+        vol.Required("start"): vol.All(vol.Coerce(float), vol.Range(min=0, max=360)),
+        vol.Required("reverse"): bool,
+        vol.Required("width"): vol.All(vol.Coerce(float), vol.Range(min=.05, max=50)),
+        vol.Required("depth"): vol.All(vol.Coerce(float), vol.Range(min=.05, max=50)),
+    },
+    vol.Optional("mapping"): vol.In(["configured", "position", "zones", "advanced"]),
+    vol.Optional("area"): str, vol.Optional("service"): str,
+    vol.Optional("channels"): vol.All([int], vol.Length(min=2, max=256), vol.Unique()),
+    vol.Optional("segments"): vol.All(str, vol.Length(max=8192)),
     vol.Optional("channel"): vol.Any(None, vol.Coerce(int)),
     vol.Optional("x"): vol.Coerce(float), vol.Optional("y"): vol.Coerce(float), vol.Optional("z"): vol.Coerce(float),
     vol.Optional("points"): [_POINT], vol.Optional("label"): str,
@@ -225,7 +396,17 @@ _ROOM = vol.Schema({
     vol.Required("depth"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=50)),
     vol.Required("height"): vol.All(vol.Coerce(float), vol.Range(min=1, max=10)),
     vol.Required("objects"): [_OBJECT],
+    vol.Optional("tags"): _TAGS,
+    vol.Optional("area_ref"): str, vol.Optional("area_config"): str,
+    vol.Optional("levels"): {str: vol.All(int, vol.Range(min=0, max=100))},
+    vol.Optional("pause_unplaced"): bool,
+    vol.Optional("preserve_segments"): bool,
+    vol.Optional("snap_tv"): bool,
+    vol.Optional("guides"): bool, vol.Optional("snap_height"): bool,
+    vol.Optional("viewer"): _XY,
+    vol.Optional("walls"): vol.All([_XY], vol.Length(min=3, max=256)),
     vol.Optional("tv"): vol.Schema({vol.Optional("x"): vol.Coerce(float), vol.Optional("y"): vol.Coerce(float),
+                                    vol.Optional("bottom"): vol.All(vol.Coerce(float), vol.Range(min=0)),
                                     vol.Optional("angle"): vol.Coerce(float),
                                     vol.Optional("wall"): vol.In(["front", "right", "back", "left"]),
                                     vol.Optional("pos"): vol.Coerce(float),
@@ -233,11 +414,63 @@ _ROOM = vol.Schema({
 }, extra=vol.ALLOW_EXTRA)
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/room/layout",
+    vol.Required("entry_id"): str,
+    vol.Required("name"): str,
+    vol.Required("action"): vol.In(["preview", "delete", "tags"]),
+    vol.Optional("tags"): _TAGS,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_layout(hass, connection, msg) -> None:
+    """Read a draft, or remove a named copy. Never apply either operation to the lights."""
+    entry = _entry(hass, msg["entry_id"])
+    if entry is None:
+        connection.send_error(msg["id"], "not_found", "Box unavailable.")
+        return
+    name = msg["name"]
+    async with _layout_lock(hass, entry.entry_id):
+        store = _layouts(hass, entry.entry_id)
+        layouts = await store.async_load() or {}
+        if name and name not in layouts:
+            connection.send_error(msg["id"], "not_found", "Layout not found. Refresh the card.")
+            return
+        if msg["action"] in ("delete", "tags"):
+            if name in ("", ORIGINAL_LAYOUT):
+                connection.send_error(msg["id"], "invalid", "This layout is protected.")
+                return
+            if msg["action"] == "tags":
+                layouts[name]["tags"] = msg.get("tags", [])
+            else:
+                del layouts[name]
+            await store.async_save(layouts)
+            _notify(entry.runtime_data, layouts)
+            room = None
+        else:
+            room = layouts[name] if name else await async_load_room(hass, entry.entry_id)
+        result = {"room": room, "layouts": list(layouts), "tags": tag_list(layouts), "area": entry.runtime_data.area,
+                  "revision": getattr(entry.runtime_data, "revision", 0)}
+    if room is not None:
+        result["outputs"] = await _describe_outputs(hass, entry, room)
+    connection.send_result(msg["id"], result)
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/room/save", vol.Optional("entry_id"): str,
+                                  vol.Optional("trial"): bool,
+                                  vol.Optional("source_name"): str,
+                                  vol.Optional("as_name"): vol.All(str, vol.Length(max=48)),
+                                  vol.Optional("replace_name"): vol.All(str, vol.Length(min=1, max=48)),
+                                  vol.Optional("preview_revision"): int,
                                   vol.Required("room"): dict})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_save(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
+    replacing = "replace_name" in msg
+    if ((replacing and (not msg.get("entry_id") or "as_name" not in msg))
+            or ("as_name" in msg and (msg.get("trial") or "source_name" in msg))):
+        connection.send_error(msg["id"], "invalid", "Save a layout separately from trying or applying it.")
+        return
     entry = _entry(hass, msg.get("entry_id"))
     if entry is None:
         connection.send_error(msg["id"], "not_found", "No loaded Sync Box entry")
@@ -247,35 +480,242 @@ async def ws_save(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: 
     except vol.Invalid as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
-    for o in room["objects"]:
-        if o["kind"] == "path" and len(o.get("points", [])) < 2:
-            connection.send_error(msg["id"], "invalid", "a strip needs at least 2 points")
+    try:
+        room.pop("active_copy", None)
+        if room.get("area_ref") and "levels" in room:
+            room["levels"] = {**entry.runtime_data.presets.get(room["area_ref"], {}), **room["levels"]}
+        validate_plan(room)
+        bind_area(entry.runtime_data, room)
+        for obj in room["objects"]:
+            if obj.get("mapping") == "zones" and not obj.get("cells"):
+                raise ValueError("Choose at least one screen zone or switch back to Configured.")
+            if obj.get("mapping") == "advanced":
+                if not obj.get("segments") or obj["kind"] != "path":
+                    raise ValueError("Validate your advanced segments first.")
+                if not obj.get("service") and (sub := entry.subentries.get(obj["output"])):
+                    if sub.subentry_type != SUB_WLED:
+                        raise ValueError("Select a strip first.")
+                    parse_segments(obj["segments"], int(sub.data[CONF_LED_COUNT]))
+            if obj["kind"] == "point":
+                if not {"x", "y", "z"} <= obj.keys():
+                    raise ValueError("A lamp needs a position.")
+            else:
+                points = obj.get("points", [])
+                if len(points) < 2 or any(not 0 <= p.get("led", -1) <= 99999 for p in points):
+                    raise ValueError("A strip needs at least two numbered points.")
+                if obj.get("close_led") is not None and not 0 <= obj["close_led"] <= 99999:
+                    raise ValueError("Invalid closing LED.")
+            if obj.get("service") or obj.get("channels"):
+                if not obj.get("service") or not obj.get("channels") or obj["kind"] != "path":
+                    raise ValueError("Invalid Hue strip.")
+                if obj.get("segments"):
+                    segment_plan(obj["segments"], len(obj["channels"]))
+    except (ValueError, LayoutError) as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    async with _layout_lock(hass, entry.entry_id):
+        copies = _layouts(hass, entry.entry_id)
+        layouts = await copies.async_load() or {}
+        engine = entry.runtime_data
+        if engine.trial:
+            connection.send_error(msg["id"], "busy", "Finish the current trial first.")
             return
-    await _store(hass, entry.entry_id).async_save(room)
-    entry.runtime_data.room = room
-    apply_room(entry.runtime_data, room)
-    connection.send_result(msg["id"], {"saved": True})
+        if (source := msg.get("source_name")) and source != ORIGINAL_LAYOUT and source in layouts:
+            room["active_copy"] = source
+        if msg.get("trial"):
+            if not engine.enabled or not engine.streaming:
+                connection.send_error(msg["id"], "inactive", "Start screen sync and play something first.")
+                return
+            if room.get("area_ref", engine.area) != engine.area:
+                connection.send_error(msg["id"], "area", "Try a layout for the active Hue area to avoid interrupting its stream.")
+                return
+            token = uuid4().hex
+            def expire():
+                if entry.state is ConfigEntryState.LOADED and engine is entry.runtime_data:
+                    hass.async_create_task(finish_trial(hass, entry, token, False))
+            engine.trial = {"token": token, "timer": hass.loop.call_later(30, expire),
+                            "previous": engine.room, "draft": room, "until": time.monotonic() + 30}
+            engine.room = room
+            apply_room(engine, room)
+            connection.send_result(msg["id"], {"token": token, "seconds": 30})
+            return
+        if "as_name" in msg:
+            name = msg["as_name"].strip()
+            if not name or name.casefold().startswith("@area:") or name.casefold() == ORIGINAL_LAYOUT.casefold():
+                connection.send_error(msg["id"], "invalid", "Choose a different layout name.")
+                return
+            if replacing:
+                if (name != msg["replace_name"] or name not in layouts
+                        or msg.get("preview_revision") != getattr(engine, "revision", 0)):
+                    connection.send_error(msg["id"], "changed", "Layouts changed. Preview again or save under a new name.")
+                    return
+                previous = layouts[name]
+                if any(key in previous and previous[key] != room.get(key) for key in ("area_ref", "area_config")):
+                    connection.send_error(msg["id"], "area", "Save under a new name to use a different Hue reference.")
+                    return
+                if "tags" not in room and "tags" in previous:
+                    room["tags"] = previous["tags"]
+            elif any(name.casefold() == k.casefold() for k in layouts):
+                connection.send_error(msg["id"], "invalid", "Choose a new layout name.")
+                return
+            layouts[name] = room
+            await copies.async_save(layouts)
+        else:
+            await commit_room(hass, entry, room, layouts)
+        _notify(engine, layouts)
+        connection.send_result(msg["id"], {"saved": True, "layouts": list(layouts), "tags": tag_list(layouts), "revision": engine.revision})
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/room/live", vol.Optional("entry_id"): str})
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/room/live",
+    vol.Optional("entry_id"): str,
+    vol.Optional("colours", default=True): bool,
+})
 @callback
 def ws_live(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
-    """Push the smoothed screen zones ~10x a second while the card is open."""
+    """Keep legacy colour subscribers working and let static cards follow changes only."""
     entry = _entry(hass, msg.get("entry_id"))
     if entry is None:
         connection.send_error(msg["id"], "not_found", "No loaded Sync Box entry")
         return
-    engine = entry.runtime_data
+
+    colours = msg.get("colours", True)
+    last_positions = last_status = None
 
     @callback
     def push(_now) -> None:  # noqa: ANN001
-        f, cur = engine.frame, engine.zones
-        connection.send_message(websocket_api.event_message(msg["id"], {
-            "streaming": engine.streaming,
-            "cols": f.cols if f else 6, "rows": f.rows if f else 4,
-            "zones": [[int(c) for c in z] for z in cur] if (cur and engine.streaming) else None,
-        }))
+        # An output edit can reload the box while the dashboard stays open.
+        active = hass.config_entries.async_get_entry(entry.entry_id)
+        if not active or active.state is not ConfigEntryState.LOADED:
+            return
+        engine = active.runtime_data
+        nonlocal last_positions, last_status
+        hue = engine.output(engine.area) if engine.area else None
+        changes = {}
+        if hue and hue.positions is not last_positions:
+            last_positions = hue.positions
+            changes = {"positions": {str(ch): {"position": pos, "member": hue.members.get(ch)}
+                                     for ch,pos in hue.positions.items()}}
+        status = {
+            "streaming": engine.streaming, "area": engine.area, "revision": getattr(engine, "revision", 0),
+            "trial": max(0, int(engine.trial["until"] - time.monotonic() + .999)) if engine.trial else 0,
+        }
+        if status == last_status and not changes and not (colours and engine.streaming):
+            return
+        last_status = status
+        if colours:
+            f, cur = engine.frame, engine.zones
+            changes.update({
+                "cols": f.cols if f else 6, "rows": f.rows if f else 4,
+                "zones": [[int(c) for c in z] for z in cur] if (cur and engine.streaming) else None,
+            })
+        connection.send_message(websocket_api.event_message(msg["id"], {**status, **changes}))
 
     connection.subscriptions[msg["id"]] = async_track_time_interval(
-        hass, push, timedelta(seconds=LIVE_INTERVAL))
+        hass, push, timedelta(seconds=LIVE_INTERVAL if colours else 1))
+    connection.send_result(msg["id"])
+    push(None)
+
+
+def _notify(engine, layouts):
+    engine.layout_names = [n for n in layouts if n != ORIGINAL_LAYOUT]
+    engine.revision = getattr(engine, "revision", 0) + 1
+    engine._on_status()
+
+
+def bind_area(engine, room):
+    """A saved reference may never silently target a replacement area."""
+    sid = room.get("area_ref") or engine.area
+    if not sid:
+        return
+    output = engine.output(sid)
+    if sid not in engine.presets or not output or room.get("area_config", output.config_id) != output.config_id:
+        raise ValueError("The referenced Hue area changed. Choose a current area first.")
+    room.update(area_ref=sid, area_config=output.config_id)
+
+
+async def commit_room(hass, entry, room, layouts):
+    """Called with the entry lock. Only permanent changes touch storage."""
+    engine = entry.runtime_data
+    bind_area(engine, room)
+    if ORIGINAL_LAYOUT not in layouts:
+        previous = await async_load_room(hass, entry.entry_id)
+        if engine.area and not previous.get("area_ref"):
+            bind_area(engine, previous)
+        layouts[ORIGINAL_LAYOUT] = previous
+        await _layouts(hass, entry.entry_id).async_save(layouts)
+    await _store(hass, entry.entry_id).async_save(room)
+    if sid := room.get("area_ref"):
+        await engine.select_area(sid)
+    engine.room = room
+    apply_room(engine, room)
+
+
+async def finish_trial(hass, entry, token, keep):
+    async with _layout_lock(hass, entry.entry_id):
+        engine = entry.runtime_data
+        trial = engine.trial
+        if not trial or token != trial["token"]:
+            return False
+        try:
+            if keep and time.monotonic() < trial["until"]:
+                layouts = await _layouts(hass, entry.entry_id).async_load() or {}
+                await commit_room(hass, entry, trial["draft"], layouts)
+                _notify(engine, layouts)
+                return True
+        except Exception:
+            engine.room = trial["previous"]
+            apply_room(engine, engine.room)
+            raise
+        finally:
+            trial["timer"].cancel()
+            engine.trial = None
+        engine.room = trial["previous"]
+        apply_room(engine, engine.room)
+        return not keep
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/room/trial", vol.Required("entry_id"): str,
+    vol.Required("token"): str, vol.Required("keep"): bool,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_trial(hass, connection, msg):
+    entry = _entry(hass, msg["entry_id"])
+    if not entry or not await finish_trial(hass, entry, msg["token"], msg["keep"]):
+        connection.send_error(msg["id"], "expired", "The trial has ended.")
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/room/identify", vol.Required("entry_id"): str,
+    vol.Required("output"): str, vol.Optional("channels"): [int],
+    vol.Optional("first"): int, vol.Optional("last"): int, vol.Optional("section"): bool,
+})
+@websocket_api.require_admin
+@callback
+def ws_identify(hass, connection, msg):
+    """Only modify frames already going to the selected output."""
+    entry = _entry(hass, msg["entry_id"])
+    engine = entry.runtime_data if entry else None
+    output = engine.output(msg["output"]) if engine else None
+    if (not output or not engine.streaming or not engine.enabled or not output.enabled
+            or output.idle or not engine.level(msg["output"])):
+        connection.send_error(msg["id"], "inactive", "Identify works on lights currently syncing.")
+        return
+    if hasattr(output, "config_id"):
+        channels = set(msg.get("channels", []))
+        if not output.active or not channels or not channels.issubset(output._channels):
+            connection.send_error(msg["id"], "inactive", "Choose a light in the active Hue area.")
+            return
+        output.identify_channels = channels
+    output.identify_range = (msg["first"], msg["last"]) if "first" in msg and "last" in msg else None
+    output.check_section = msg.get("section", False)
+    if output.check_section and (not hasattr(output, "mapper") or not output.identify_range or
+                                 not 0 <= msg["first"] <= msg["last"] < output.led_count):
+        connection.send_error(msg["id"], "invalid", "Check this strip’s first and last LED numbers.")
+        return
+    output.identify_until = time.monotonic() + (4 if output.check_section else .85)
     connection.send_result(msg["id"])

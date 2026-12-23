@@ -2,29 +2,45 @@
   "config": {
     "step": {
       "user": {
-        "title": "Sync Box",
-        "description": "Listens for the HDMI sync box's Wi-Fi broadcast (turn Wi-Fi sync on in its app). After this, add outputs: WLED strips, a Hue entertainment area, or any colour light."
+        "title": "Add a sync box",
+        "description": "Enable Wi-Fi sync in the box’s app. With multiple boxes on the network, set a different IPv4 address for each entry. Reserve each address in your router. Leave blank only with a single box to follow the first broadcast.",
+        "data": {
+          "box_ip": "Sync box IP address",
+          "name": "Name (optional)"
+        }
       }
     },
-    "abort": {
-      "already_configured": "The sync box is already set up. Add outputs from its page instead."
+    "error": {
+      "feedback": "Choose an independent TV light or switch. A sync output could trigger itself.",
+      "pin_first": "Open Configure on the existing Sync Box and set its IP address before adding another box.",
+      "ip_required": "Each sync box needs its own IPv4 address when more than one is configured.",
+      "duplicate_ip": "This address is already assigned to another sync box.",
+      "bad_ip": "Enter a valid IPv4 address, for example 192.168.1.50."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Which sync box to follow",
-        "description": "Only needed with more than one sync box on the network. Pick a box heard on the network or type its IP address. Leave empty to follow the first box heard.",
+        "title": "Sync box and TV lights",
+        "description": "With multiple boxes on the network, set a different IPv4 address for each entry. Reserve each address in your router. Leave blank only with a single box to follow the first broadcast.",
         "data": {
-          "box_ip": "Sync box IP address"
+          "box_ip": "Sync box IP address",
+          "tv_sync": "TV lights or box sync switch (optional)",
+          "tv_brightness": "Brightness source (optional)"
         },
         "data_description": {
+          "tv_sync": "Choose the box’s own light or switch. Enable Start with TV lights and Stop with TV lights independently on this device. Both start off.",
+          "tv_brightness": "Use a light or a value from 0 to 100. Leave blank to use the TV light above. Enable Follow brightness on this device. Starting Screen sync at 75% sets full preset strength. At 65% each level is scaled to 90%. Raising it above 75% stops at full strength.",
           "box_ip": "Give the box a fixed address in your router, otherwise syncing stops if its address changes."
         }
       }
     },
     "error": {
-      "bad_ip": "Enter an IPv4 address, for example 192.168.1.50."
+      "feedback": "Choose an independent TV light or switch. A sync output could trigger itself.",
+      "pin_first": "Open Configure on the existing Sync Box and set its IP address before adding another box.",
+      "ip_required": "Each sync box needs its own IPv4 address when more than one is configured.",
+      "duplicate_ip": "This address is already assigned to another sync box.",
+      "bad_ip": "Enter a valid IPv4 address, for example 192.168.1.50."
     }
   },
   "config_subentries": {
@@ -44,7 +60,7 @@
         },
         "loop": {
           "title": "Room loop",
-          "description": "Describe the LED loop around the room ({leds} LEDs on this WLED). The TV is on the front wall. Side 1 is the first wall the strip runs along from the start corner; sides 2-4 follow in order. Offset = dark LEDs before the loop starts.",
+          "description": "**{controller}**\n\nDescribe the LED loop around the room ({leds} LEDs on this WLED). The TV is on the front wall. Side 1 is the first wall the strip runs along from the start corner; sides 2-4 follow in order. Offset = dark LEDs before the loop starts.",
           "data": {
             "start_corner": "Corner where LED 0 is",
             "direction": "From that corner the strip first runs…",
@@ -57,7 +73,7 @@
         },
         "segments": {
           "title": "Segments",
-          "description": "One line per segment ({leds} LEDs, numbered from 0): `first-last target`.\n\nTarget is a path, where colours run along the LEDs: `top R>L`, `left T>B`, `bottom L>R`, `right B>T`, or any `rowN`/`colN` (the screen is 6 columns x 4 rows).\n\nOr a solid region: `all`, `left`, `right`, `top`, `bottom`, `center`, `top_left` ..., or `c0-1 r0-3` (columns 0-1, rows 0-3).\n\nExample for a strip behind a TV going up the right, across the top and down the left:\n`0-29 right B>T`\n`30-89 top R>L`\n`90-119 left T>B`\n\n{error}",
+          "description": "**{controller}**\n\nThis controller has {leds} LEDs. Enter one range per line. Both ends count, starting at LED 0.\n\n![300 LEDs clockwise from bottom left](/syncbox_wled/segments.svg)\n\nExample for 300 LEDs, viewed from the front\n\n```\n0-49 left B>T\n50-149 top L>R\n150-199 right T>B\n200-299 bottom R>L\n```\n\nUse your own lengths. For a solid colour use a region such as `all`, `center` or `c0-1 r0-3`. Paths also accept `rowN` or `colN`.\n\n{error}",
           "data": {
             "segments": "Segments"
           }
@@ -90,10 +106,19 @@
         },
         "area": {
           "title": "Entertainment area",
-          "description": "Lamps follow the part of the screen matching their position in the Hue app. To override a lamp, add a line `channel=region`, e.g. `0=left` (channel numbers are the order lamps were added to the area, starting at 0). While syncing, the bridge locks these lamps to the stream.",
+          "description": "Lamps follow the part of the screen matching their position in the Hue app. To override a lamp, add a line `channel=region`, e.g. `0=left` (channel numbers are the order lamps were added to the area, starting at 0). While syncing, the bridge locks these lamps to the stream.\n\nAdd your other outputs first. Select the preset option to adjust each one for this area. Leave it unchecked to keep existing settings.",
           "data": {
             "hue_entertainment_config": "Entertainment area",
-            "hue_overrides": "Per-lamp regions (optional)"
+            "hue_overrides": "Per-lamp regions (optional)",
+            "customize": "Set up a preset for other lights and strips"
+          }
+        },
+        "preset": {
+          "title": "{area} · {output}",
+          "description": "{remaining} outputs left, including this one. Brightness scales the output’s normal level. Excluded outputs stop syncing in this area.",
+          "data": {
+            "include": "Include this output",
+            "level": "Brightness"
           }
         }
       },
@@ -101,7 +126,9 @@
         "hue_link_button": "Press the link button on the Hue bridge, then submit again.",
         "hue_cannot_connect": "Couldn't reach a Hue bridge at that address.",
         "hue_bad_key": "The bridge rejected that application key.",
-        "bad_overrides": "Use one `channel=region` per line, e.g. `0=left`."
+        "bad_overrides": "Use one `channel=region` per line, e.g. `0=left`.",
+        "duplicate_area": "This area is already configured on this box.",
+        "area_missing": "Choose an available entertainment area."
       },
       "abort": {
         "hue_no_areas": "No entertainment areas found on the bridge. Create one in the Hue app first.",
@@ -204,6 +231,9 @@
   },
   "entity": {
     "switch": {
+      "start_with_tv": {"name": "Start with TV lights"},
+      "stop_with_tv": {"name": "Stop with TV lights"},
+      "follow_brightness": {"name": "Follow brightness"},
       "sync": {
         "name": "Screen sync"
       },
@@ -242,6 +272,11 @@
     "binary_sensor": {
       "streaming": {
         "name": "Streaming"
+      }
+    },
+    "select": {
+      "hue_area": {
+        "name": "Hue area or layout"
       }
     }
   }

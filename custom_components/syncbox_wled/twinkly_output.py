@@ -20,7 +20,7 @@ import time
 import aiohttp
 
 from .outputs import OutputBase
-from .roommap import sample, to_uv
+from .roommap import sample, sample_cells, to_uv
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -207,9 +207,13 @@ class TwinklyOutput(OutputBase):
 
     def render(self, zones, cols: int, rows: int, brightness: float) -> bytes:  # noqa: ANN001
         n = self.led_count or len(self.coords)
-        if self.mapping == "light":  # the whole Twinkly is one light at its place in the room
-            u, v = to_uv(self.room[0], self.room[1]) if self.room else (0.5, 0.5)
-            r, g, b = sample(zones, cols, rows, u, v)
+        cells = self.room[0].get("cells") if self.room and self.room[0].get("mapping") == "zones" else None
+        if self.mapping == "light" or cells:
+            if cells:
+                r, g, b = sample_cells(zones, cols, rows, tuple(cells), mode=self.room[0].get("sampling", "average"))
+            else:
+                u, v = to_uv(self.room[0], self.room[1]) if self.room else (0.5, 0.5)
+                r, g, b = sample(zones, cols, rows, u, v)
             px = bytes((min(255, int(r * brightness)), min(255, int(g * brightness)), min(255, int(b * brightness))))
             return (px + bytes(max(0, self._bpl - 3))) * n
         buf = bytearray()
@@ -241,6 +245,9 @@ class TwinklyOutput(OutputBase):
             return
         self._last_send = now
         data = self.render(zones, cols, rows, brightness)
+        if pulse := self.pulse(now):
+            pixel = bytes(int(v * brightness * pulse) for v in (255, 235, 186)) + bytes(max(0, self._bpl - 3))
+            data = pixel * (len(data) // self._bpl)
         if self._tx is None:
             self._tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self._tx.setblocking(False)

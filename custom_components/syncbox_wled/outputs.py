@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import DDP_PORT
 from .regions import average, region_cells
-from .roommap import sample
+from .roommap import sample_source
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +30,13 @@ class OutputBase:
         self.brightness = 100.0  # per-output %, restored by its number entity
         self.room = None  # placement from the room card; overrides the configured mapping when set
         self.idle = False  # True when a room layout exists but this output isn't placed in it
+
+    identify_until = 0.0
+    identify_range = None
+
+    def pulse(self, now):
+        """Brief warm highlight with smooth fade during an existing stream."""
+        return min(1.0, max(0.0, (self.identify_until - now) * 2))
 
     def update(self, zones, cols: int, rows: int, brightness: float, live: bool) -> None:  # noqa: ANN001
         raise NotImplementedError
@@ -59,6 +66,16 @@ class WledOutput(OutputBase):
         if not live:
             return  # WLED falls back to its own effect after its realtime timeout
         data = (self.room or self.mapper).render(zones, cols, rows, brightness)
+        if pulse := self.pulse(time.monotonic()):
+            data = bytearray(data)
+            first, last = self.identify_range or (0, self.led_count - 1)
+            pixel = bytes(int(v * brightness * pulse) for v in (255, 235, 186))
+            for i in range(max(0, first), min(self.led_count, last+1)):
+                if getattr(self, "check_section", False):
+                    colour = (255,255,255) if i == first else (255,100,0) if i == last else (0,240,170)
+                    data[3*i:3*i+3] = bytes(int(v * brightness * pulse) for v in colour)
+                else:
+                    data[3*i:3*i+3] = pixel
         try:
             for offset in range(0, len(data), 1440):
                 chunk = data[offset:offset + 1440]
@@ -90,6 +107,7 @@ class LightOutput(OutputBase):
         self._active = False
         self._last_live = 0.0
         self._last_send = 0.0
+        self._highlighted = False
         self._last_sent: tuple[tuple[int, int, int], int] | None = None
         self._scene = "syncbox_restore_" + subentry_id.lower()
 
@@ -115,15 +133,24 @@ class LightOutput(OutputBase):
             self._active = True
             if self.restore:
                 self._call("scene", "create", {"scene_id": self._scene, "snapshot_entities": self.entity_ids})
-        if now - self._last_send < self.period:
+        pulse = self.pulse(now)
+        if pulse and self._highlighted:
+            return
+        if now - self._last_send < self.period and not pulse and not self._highlighted:
             return
         if self._grid != (cols, rows):
             self._cells = region_cells(self.region, cols, rows)
             self._grid = (cols, rows)
-        rgb = sample(zones, cols, rows, *self.room) if self.room else average(zones, self._cells)
+        rgb = sample_source(zones, cols, rows, self.room) if self.room else average(zones, self._cells)
+        if pulse:
+            rgb = (255, 235, 186)
+            self._last_send = now
+        if self._highlighted and not pulse:
+            self._last_sent = None
+        self._highlighted = bool(pulse)
         peak = max(rgb)
         norm = tuple(int(v * 255 / peak) for v in rgb) if peak > 0 else (255, 255, 255)
-        bri = max(10, min(255, int(peak * brightness)))
+        bri = max(1, min(255, int(max(10, peak) * brightness)))
         if self._last_sent:
             (pc, pb) = self._last_sent
             if max(abs(a - b) for a, b in zip(norm, pc)) < 6 and abs(bri - pb) < 6 and now - self._last_send < 5:
@@ -139,6 +166,7 @@ class LightOutput(OutputBase):
             self._call("light", "turn_on", {"entity_id": white, "brightness": bri, "transition": self.transition})
 
     async def stop(self) -> None:
+        self._last_sent = None
         if self._active and self.restore:
             await self.hass.services.async_call("scene", "turn_on", {"entity_id": f"scene.{self._scene}"})
         self._active = False

@@ -19,6 +19,7 @@ from .const import (
     CONF_MODE, CONF_RATE, CONF_REGION, CONF_RESTORE, CONF_SEGMENTS, CONF_SIDE_4, CONF_START_CORNER, CONF_TRANSITION,
     DOMAIN, SUB_HUE, SUB_LIGHT, SUB_TWINKLY, SUB_WLED, CONF_MIRROR, CONF_TREE_HEIGHT, CONF_TREE_MAPPING,
 )
+from .discovery import wled_names
 from .regions import REGION_PRESETS, LayoutError, parse_segments, region_cells
 from .layout import CORNERS, DIRECTIONS
 
@@ -105,15 +106,46 @@ def _region_selector() -> selector.SelectSelector:
         options=list(REGION_PRESETS), custom_value=True, translation_key="region"))
 
 
+def _box_error(ip: str, others: list) -> str | None:
+    if ip:
+        try:
+            IPv4Address(ip)
+        except ValueError:
+            return "bad_ip"
+    if any(not e.options.get(CONF_BOX_IP) for e in others):
+        return "pin_first"
+    if others and not ip:
+        return "ip_required"
+    if any(e.options.get(CONF_BOX_IP) == ip for e in others):
+        return "duplicate_ip"
+    return None
+
+
+def _ip_field(entries):
+    heard = sorted({s["ip"] for e in entries if (engine := getattr(e, "runtime_data", None))
+                    for s in engine.sources.describe(0)})
+    return selector.SelectSelector(selector.SelectSelectorConfig(options=heard, custom_value=True))
+
+
 class SyncBoxConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 2
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        await self.async_set_unique_id(DOMAIN)
-        self._abort_if_unique_id_configured()
+        entries = self.hass.config_entries.async_entries(DOMAIN)
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(title="Sync Box", data={})
-        return self.async_show_form(step_id="user")
+            ip = user_input.get(CONF_BOX_IP, "").strip()
+            if error := _box_error(ip, entries):
+                errors[CONF_BOX_IP] = error
+            else:
+                title = user_input.get("name", "").strip() or (f"Sync Box {ip}" if ip else "Sync Box")
+                return self.async_create_entry(title=title, data={}, options={CONF_BOX_IP: ip} if ip else {})
+        elif any(not e.options.get(CONF_BOX_IP) for e in entries):
+            errors["base"] = "pin_first"
+        return self.async_show_form(step_id="user", errors=errors, data_schema=vol.Schema({
+            vol.Optional("name"): str,
+            vol.Optional(CONF_BOX_IP): _ip_field(entries),
+        }))
 
     @staticmethod
     @callback
@@ -134,25 +166,45 @@ class SyncBoxOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             ip = (user_input.get(CONF_BOX_IP) or "").strip()
-            try:
-                data = {CONF_BOX_IP: str(IPv4Address(ip))} if ip else {}
-            except ValueError:
-                errors[CONF_BOX_IP] = "bad_ip"
+            others = [e for e in self.hass.config_entries.async_entries(DOMAIN)
+                      if e.entry_id != self.config_entry.entry_id]
+            if error := _box_error(ip, others):
+                errors[CONF_BOX_IP] = error
             else:
-                return self.async_create_entry(data=data)
+                from homeassistant.helpers import entity_registry as er
+                registry = er.async_get(self.hass)
+                options = {CONF_BOX_IP: ip} if ip else {}
+                for key in ("tv_sync", "tv_brightness"):
+                    if source := user_input.get(key):
+                        entity = registry.async_get(source)
+                        if entity and entity.platform == DOMAIN or any(
+                            source in sub.data.get(CONF_ENTITIES, [])
+                            for sub in self.config_entry.subentries.values() if sub.subentry_type == SUB_LIGHT
+                        ):
+                            errors[key] = "feedback"
+                        else:
+                            options[key] = source
+                if not errors:
+                    return self.async_create_entry(data=options)
         current = (user_input or self.config_entry.options).get(CONF_BOX_IP)
-        engine = getattr(self.config_entry, "runtime_data", None)
-        heard = [s["ip"] for s in engine.sources.describe(0)] if engine else []
         return self.async_show_form(step_id="init", errors=errors, data_schema=vol.Schema({
-            vol.Optional(CONF_BOX_IP, description={"suggested_value": current}): selector.SelectSelector(
-                selector.SelectSelectorConfig(options=heard, custom_value=True)),
+            vol.Optional(CONF_BOX_IP, description={"suggested_value": current}): _ip_field([self.config_entry]),
+            **{
+                vol.Optional(key, description={"suggested_value": (user_input or self.config_entry.options).get(key)}):
+                    selector.EntitySelector(selector.EntitySelectorConfig(domain=domains))
+                for key, domains in (("tv_sync", ["light", "switch", "binary_sensor", "input_boolean"]),
+                                     ("tv_brightness", ["light", "number", "input_number", "sensor"]))
+            },
         }))
 
 
 class _OutputFlow(ConfigSubentryFlow):
     def _finish(self, title: str, data: dict[str, Any]) -> SubentryFlowResult:
         if self.source == "reconfigure":
-            return self.async_update_and_abort(self._get_entry(), self._get_reconfigure_subentry(), data=data)
+            sub = self._get_reconfigure_subentry()
+            if sub.subentry_type == SUB_HUE and sub.data[CONF_HUE_CONFIG] != data[CONF_HUE_CONFIG]:
+                return self.async_update_and_abort(self._get_entry(), sub, title=title, data=data)
+            return self.async_update_and_abort(self._get_entry(), sub, data=data)
         return self.async_create_entry(title=title, data=data)
 
     @property
@@ -171,15 +223,22 @@ class WledSubentryFlow(_OutputFlow):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
         errors: dict[str, str] = {}
         cur = self._current
-        known = [e.data.get("host") for e in self.hass.config_entries.async_entries("wled") if e.data.get("host")]
+        names = wled_names(self.hass)
+        # HA shows the raw value in the collapsed custom-value selector.
+        # Only pass the friendly value through the form, never persist it.
+        display = {ip: f"{ip} ({name})" if name != ip else ip for ip, name in names.items()}
+        hosts = {value: ip for ip, value in display.items()}
+        known = [selector.SelectOptionDict(value=display[ip], label=f"{name} ({ip})" if name != ip else ip)
+                 for ip, name in names.items()]
+        current = (user_input or cur).get(CONF_HOST, vol.UNDEFINED)
         if user_input is not None:
-            host = user_input[CONF_HOST].strip()
+            host = hosts.get(current.strip(), current.strip())
             info = await _wled_info(self.hass, host)
             if not info:
                 errors["base"] = "cannot_connect"
             else:
                 count = int(info.get("leds", {}).get("count", 0))
-                self._name = info.get("name", host)
+                self._name = names.get(host) or info.get("name") or host
                 self._data = {**_split_sides(count), **cur, CONF_HOST: host, CONF_LED_COUNT: count,
                               CONF_MODE: user_input[CONF_MODE]}
                 return await (self.async_step_segments() if user_input[CONF_MODE] == "segments"
@@ -187,10 +246,14 @@ class WledSubentryFlow(_OutputFlow):
         host_sel = (selector.SelectSelector(selector.SelectSelectorConfig(options=known, custom_value=True))
                     if known else str)
         return self.async_show_form(step_id="user", errors=errors, data_schema=vol.Schema({
-            vol.Required(CONF_HOST, default=cur.get(CONF_HOST, vol.UNDEFINED)): host_sel,
+            vol.Required(CONF_HOST, default=display.get(current, current)): host_sel,
             vol.Required(CONF_MODE, default=cur.get(CONF_MODE, "loop")): selector.SelectSelector(
                 selector.SelectSelectorConfig(options=["loop", "segments"], translation_key="mode")),
         }))
+
+    def _controller(self) -> str:
+        host = self._data[CONF_HOST]
+        return f"{host} ({self._name})" if self._name and self._name != host else host
 
     async def async_step_loop(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
         errors: dict[str, str] = {}
@@ -199,11 +262,11 @@ class WledSubentryFlow(_OutputFlow):
             if not errors:
                 return self._finish(self._name, {**self._data, **user_input})
         return self.async_show_form(step_id="loop", data_schema=_layout_schema(user_input or self._data),
-                                    errors=errors, description_placeholders={"leds": str(self._data[CONF_LED_COUNT])})
+                                    errors=errors, description_placeholders={"controller": self._controller(), "leds": str(self._data[CONF_LED_COUNT])})
 
     async def async_step_segments(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
         errors: dict[str, str] = {}
-        placeholders = {"leds": str(self._data[CONF_LED_COUNT]), "error": ""}
+        placeholders = {"controller": self._controller(), "leds": str(self._data[CONF_LED_COUNT]), "error": ""}
         if user_input is not None:
             try:
                 parse_segments(user_input[CONF_SEGMENTS], self._data[CONF_LED_COUNT])
@@ -212,8 +275,10 @@ class WledSubentryFlow(_OutputFlow):
                 placeholders["error"] = str(err)
             else:
                 return self._finish(self._name, {**self._data, **user_input})
-        default = (user_input or {}).get(CONF_SEGMENTS) or self._data.get(CONF_SEGMENTS) or (
-            f"0-{self._data[CONF_LED_COUNT] - 1} top L>R")
+        count = self._data[CONF_LED_COUNT]
+        example = ("0-49 left B>T\n50-149 top L>R\n150-199 right T>B\n200-299 bottom R>L"
+                   if count == 300 else f"0-{count - 1} top L>R")
+        default = (user_input or {}).get(CONF_SEGMENTS) or self._data.get(CONF_SEGMENTS) or example
         return self.async_show_form(step_id="segments", errors=errors, description_placeholders=placeholders,
                                     data_schema=vol.Schema({vol.Required(CONF_SEGMENTS, default=default):
                                                             selector.TextSelector(selector.TextSelectorConfig(multiline=True))}))
@@ -272,7 +337,23 @@ class HueSubentryFlow(_OutputFlow):
                 errors["base"] = "bad_overrides"
             else:
                 data = {**self._hue, **user_input}
-                return self._finish(f"Hue {areas.get(user_input[CONF_HUE_CONFIG], 'area')}", data)
+                area = data[CONF_HUE_CONFIG]
+                entry = self._get_entry()
+                current = self._get_reconfigure_subentry() if self.source == "reconfigure" else None
+                if area not in areas:
+                    errors["base"] = "area_missing"
+                elif any(s != current and s.subentry_type == SUB_HUE and s.data[CONF_HUE_CONFIG] == area
+                         for s in entry.subentries.values()):
+                    errors["base"] = "duplicate_area"
+                else:
+                    self._title = f"Hue {areas[area]}"
+                    self._preset = dict(self._current.get("preset", {}))
+                    self._targets = [s for s in entry.subentries.values() if s.subentry_type != SUB_HUE]
+                    customize = data.pop("customize", False)
+                    self._hue = data
+                    if customize and self._targets:
+                        return await self.async_step_preset()
+                    return self._finish(self._title, {**data, "preset": self._preset})
         cur = self._current
         opts = [selector.SelectOptionDict(value=k, label=v) for k, v in areas.items()]
         return self.async_show_form(step_id="area", errors=errors, data_schema=vol.Schema({
@@ -280,6 +361,23 @@ class HueSubentryFlow(_OutputFlow):
                 selector.SelectSelector(selector.SelectSelectorConfig(options=opts)),
             vol.Optional(CONF_HUE_OVERRIDES, default=cur.get(CONF_HUE_OVERRIDES, "")):
                 selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
+            vol.Optional("customize", default=False): bool,
+        }))
+
+    async def async_step_preset(self, user_input=None) -> SubentryFlowResult:
+        if user_input is not None:
+            sid = self._targets.pop(0).subentry_id
+            self._preset[sid] = int(user_input["level"]) if user_input["include"] else 0
+            if not self._targets:
+                return self._finish(self._title, {**self._hue, "preset": self._preset})
+        target = self._targets[0]
+        level = self._preset.get(target.subentry_id, 100)
+        return self.async_show_form(step_id="preset", description_placeholders={
+            "area": self._title, "output": target.title, "remaining": str(len(self._targets)),
+        }, data_schema=vol.Schema({
+            vol.Required("include", default=level > 0): bool,
+            vol.Required("level", default=level or 100): selector.NumberSelector(
+                selector.NumberSelectorConfig(min=1, max=100, step=1, unit_of_measurement="%")),
         }))
 
 

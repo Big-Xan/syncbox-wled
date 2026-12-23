@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 252" width="540" role="img" aria-labelledby="title">
+  <title id="title">300 LEDs, clockwise from the bottom left, viewed from the front</title>
+  <rect width="540" height="252" rx="16" fill="#101c2a"/>
+  <rect x="133" y="54" width="274" height="142" rx="6" fill="#1c3046"/>
+  <g fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#57dfcb" d="M124 200V49l-7 10m7-10 7 10"/>
+    <path stroke="#80c7ff" d="M135 44H403l-10-7m10 7-10 7"/>
+    <path stroke="#d0abff" d="M416 50V201l-7-10m7 10 7-10"/>
+    <path stroke="#ffbd74" d="M405 206H135l10-7m-10 7 10 7"/>
+  </g>
+  <circle cx="124" cy="200" r="7" fill="#57dfcb"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" font-weight="600" font-size="17">
+    <text x="270" y="121" fill="#fff" font-size="24">300 LEDs</text>
+    <text x="270" y="147" fill="#b3c8df" font-weight="400">Front view</text>
+    <text x="61" y="116" fill="#57dfcb">0-49<tspan x="61" dy="23">left B&gt;T</tspan></text>
+    <text x="270" y="28" fill="#80c7ff">50-149 top L&gt;R</text>
+    <text x="478" y="116" fill="#d0abff">150-199<tspan x="478" dy="23">right T&gt;B</tspan></text>
+    <text x="270" y="235" fill="#ffbd74">200-299 bottom R&gt;L</text>
+    <text x="76" y="206" fill="#57dfcb" font-size="14">START</text>
+  </g>
+</svg>
