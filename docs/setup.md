@@ -6,7 +6,7 @@
   Tested: FancyLEDs *HDMI 2.1 Fancy Sync Box*. Others built on the same Tuya module will probably work;
   see [Protocol](protocol.md) if yours doesn't.
 * **Home Assistant 2026.x** (tested with 2026.12). The integration uses config sub-entries and needs no extra Python packages.
-* At least one thing to drive: a WLED controller, a Hue bridge with an entertainment area, or any colour light in Home Assistant.
+* At least one WLED controller, Hue bridge with an entertainment area, Twinkly string or colour light in Home Assistant.
 
 ## 1. Turn on Wi-Fi sync in the box's app
 
@@ -19,15 +19,22 @@ another VLAN, either move one of them or forward UDP 19875 broadcasts between th
 ## 2. Install and add the integration
 
 See [Install](../README.md#install). Then **Settings → Devices & services → Add integration → Sync Box → WLED**.
-There is only one entry per box.
+Give each box a name, such as **Den** or **Loft**. For one box you can leave the address blank.
+With more than one box on the network, reserve a different IPv4 address for each box in your router.
+Open **Configure** on the first entry and select or enter its address before using **Add device** for the second.
+Each entry accepts frames only from its assigned IP. Use separate outputs for each box to avoid competing streams.
 
 The box's device shows:
 
 | Entity | What it does |
 |---|---|
+| **Hue area or layout** | [Applies immediately](outputs.md#switching-layouts-from-home-assistant). A plain area clears live placements. |
+| **Start with TV lights** | Start screen sync when the linked TV light or switch turns on |
+| **Stop with TV lights** | Stop screen sync when that source turns off |
+| **Follow brightness** | Dim all outputs relative to the level at sync start |
 | **Screen sync** (switch) | Master on/off for every output |
 | **Brightness** | Overall brightness, 0–100 % |
-| **Smoothing** | 1 = follow instantly; lower values fade between colours |
+| **Smoothing** | At 1, colours change instantly. Lower values fade between colours. |
 | **Snap threshold** | Colour jumps bigger than this skip the fade, so scene cuts stay sharp |
 | **Streaming** (binary sensor) | On while frames are arriving |
 | **Screen colour / left / right** (sensors) | Average colours, with `rgb_norm` and `brightness` attributes for your own automations |
@@ -35,8 +42,8 @@ The box's device shows:
 
 ## 3. Add outputs
 
-On the integration's page use **Add WLED output**, **Add Hue entertainment area** or **Add colour lights**.
-Each output is its own device with a **Sync** switch and a **Brightness**. Details: [Outputs](outputs.md).
+On the integration's page use **Add WLED output**, **Add Hue entertainment area**, **Add Twinkly lights**
+or **Add colour lights**. Each [output](outputs.md) is a device with its own **Sync** switch and **Brightness**.
 
 ## 4. Optional: the room card
 
@@ -45,3 +52,9 @@ See [Room layout card](room-card.md).
 
 After updating the integration, reload the dashboard with a hard refresh (Ctrl/Cmd + Shift + R) so the browser
 picks up the new card.
+
+## Optional TV controls for each box
+
+Open **Configure** on the box and choose its own TV light or sync switch. A separate brightness source can be a light or a number from 0 to 100. Leave it blank to use the selected light. Use a separate source for each room. Enable only the device switches you want. All three start off.
+
+For manual start, leave **Start with TV lights** off. Enable **Follow brightness**, set the TV light to 75% and turn on **Screen sync**. Dropping to 65% gives each output 90% of its preset strength. A lamp at 60% becomes 54%. Raising the TV light to 80% returns the lamp to 60%. The next start sets a fresh reference.

@@ -3,56 +3,103 @@
 [![Validate](https://github.com/jkomaha/syncbox-wled/actions/workflows/validate.yml/badge.svg)](https://github.com/jkomaha/syncbox-wled/actions/workflows/validate.yml)
 [![Release](https://img.shields.io/github/v/release/jkomaha/syncbox-wled)](https://github.com/jkomaha/syncbox-wled/releases)
 
-A Home Assistant integration that takes the live screen colours from a Tuya-based HDMI sync box
-(such as the FancyLEDs "HDMI 2.1 Fancy Sync Box") and puts them on the rest of the room:
-WLED strips, Philips Hue lamps and any colour light Home Assistant can control.
+Bring the colours on your TV to the rest of the room. This Home Assistant integration listens
+to a Tuya-based HDMI sync box and sends its screen colours to WLED strips, Philips Hue lamps,
+Twinkly lights and other colour lights in Home Assistant.
 
-![Room layout card](docs/images/room-card.png)
+The box broadcasts a 6 × 4 grid of colours over Wi-Fi. The integration reads it locally, without
+a Tuya account, device keys or changes to the box. Individual light integrations may have their
+own requirements.
 
-* **Local only.** The box broadcasts its screen colours on your Wi-Fi; the integration listens.
-  No cloud account, Tuya keys or box changes.
-* **WLED at 40 fps** over DDP, as a loop around the room or custom segments.
-* **Hue Entertainment at ~25 Hz**, the same streaming the Hue Sync products use.
-* **Twinkly** trees and strings in real-time mode, using their 3D LED mapping.
-* **Any other colour light** at a gentler rate, restored when the film stops.
-* **A room layout card**: draw the room, place the TV and the lights, and each light follows the
-  part of the screen in its direction.
+![A lamp beside the sofa follows two selected screen zones in the room card’s Height view](docs/images/room-card.png)
 
-> Not affiliated with FancyLEDs, Tuya or Signify. **Status:** experimental. Tested with one box model so far;
-> reports and packet captures from other boxes are welcome.
+*The room card with simulated lights. Select a lamp to see which part of the picture it follows.*
+
+**[Install](#install) · [Quick start](#quick-start) · [Room card tutorial](docs/room-card.md) · [Changes](CHANGELOG.md)**
+
+> **Experimental.** Tested with the FancyLEDs HDMI 2.1 Fancy Sync Box. Reports and packet
+> captures from other models are welcome. This project is independent of FancyLEDs, Tuya and Signify.
+
+## Choose your lights
+
+| Output | How it follows the picture |
+| --- | --- |
+| [WLED](docs/outputs.md#wled) | Stream over DDP at 40 fps. Map a room loop, a TV frame or individual LED ranges. |
+| [Philips Hue](docs/outputs.md#philips-hue-entertainment-area) | Stream to an Entertainment area at about 25 Hz. Use bridge positions or choose zones in the card. |
+| [Twinkly](docs/outputs.md#twinkly) | Use the string’s 3D map to show a screen edge or the whole picture. |
+| [Other colour lights](docs/outputs.md#colour-lights) | Set a slower update rate and optionally restore the previous state when sync stops. |
 
 ## Install
 
-**Home Assistant Marketplace / HACS:** add `https://github.com/jkomaha/syncbox-wled` as a custom
-repository (type *Integration*), install **Sync Box → WLED**, and restart Home Assistant.
+**HACS** — Add `https://github.com/jkomaha/syncbox-wled` as a custom repository of type
+*Integration*. Install **Sync Box → WLED** and restart Home Assistant.
 
-**Manual:** download `syncbox_wled.zip` from the [latest release](https://github.com/jkomaha/syncbox-wled/releases/latest),
-unzip it into `config/custom_components/syncbox_wled/` and restart.
+**Manual install** — Download `syncbox_wled.zip` from the [latest release](https://github.com/jkomaha/syncbox-wled/releases/latest).
+Extract it so the manifest is at `config/custom_components/syncbox_wled/manifest.json` and restart Home Assistant.
 
-Then **Settings → Devices & services → Add integration → Sync Box → WLED**.
+> **Testing this branch?** The screenshots and layout tools here cover the unreleased 0.6.4 beta.
+> The release links above point to published builds. To test this branch, back up Home Assistant,
+> copy its `custom_components/syncbox_wled` directory into `config/custom_components/`, restart
+> and refresh the dashboard. Keep your existing integration entries.
 
 ## Quick start
 
-1. In the box's own app, turn on **Wi-Fi sync**. The box and Home Assistant must be on the same network
-   (the colours are a local broadcast).
-2. Add the integration. It shows **Streaming** as soon as the box sends colours.
-3. Add outputs on the integration page: **Add WLED output**, **Add Hue entertainment area**,
-   **Add Twinkly lights** or **Add colour lights**.
-4. Optional: add the room card to a dashboard and place the lights in your room.
+1. Turn on **Wi-Fi sync** in the box’s app and play something colourful. Keep Home Assistant
+   and the box on the same subnet.
+2. Open **Settings → Devices & services → Add integration → Sync Box → WLED**.
+   Give the box a name. For [multiple boxes](docs/setup.md), reserve a different IPv4 address
+   for each one and assign each entry its own lights.
+3. Check **Streaming** and **Update rate** on the box device. These show that colours are
+   arriving. **Screen sync** is the separate switch that drives the lights.
+4. Add one [output](docs/outputs.md) on the integration page. Turn on **Screen sync** and
+   the output’s **Sync** switch. Check that the light follows the picture.
+
+## Make your first layout
+
+In dashboard edit mode, choose **Add card → Sync Box room layout** and select your box.
+The card is included with the integration. For a manual dashboard, use this YAML.
 
 ```yaml
 type: custom:syncbox-room-card
 ```
 
+1. Open **Guided setup**. On a phone, open **Room tools** first. Place a light from
+   **Add lights → Already connected** and adjust its **Height**.
+2. In **Screen mapping**, try **Screen zones** and tap a colour in the grid. The rainbow
+   stays still until you turn on **Live TV colours**. Use **Brightness balance** to dim individual lights.
+3. Choose **Save this layout** and give it a name, such as *Movie night*. Your lights stay
+   as they are. To edit it later, choose **Preview**, make changes and save under a new name
+   or confirm replacement.
+4. During playback, **Try on lights** tests the whole draft for up to 30 seconds. If you use Hue,
+   keep the same area during a trial. **Restore now** ends the trial early. **Keep changes**
+   or **Apply to lights** makes the draft live.
+
+> **Using Hue?** Start with **Preview** in the room card. The device’s **Hue area or layout**
+> selector applies immediately. Choosing a plain area clears live placements and restores
+> configured mappings. Named layouts remain available.
+
+The [illustrated room card guide](docs/room-card.md) covers drawing walls, mapping a strip,
+balancing lights and saving a baseline.
+
 ## Documentation
 
-| | |
+| Guide | What you'll find |
 |---|---|
 | [Setup](docs/setup.md) | Requirements, the box's app, adding the integration |
-| [Outputs](docs/outputs.md) | WLED loops and segments, Hue, colour lights, entities |
-| [Room layout card](docs/room-card.md) | Placing the TV and lights; how positions map to the screen |
+| [Outputs](docs/outputs.md) | WLED loops and segments, Hue areas, Twinkly and colour lights |
+| [Room layout card](docs/room-card.md) | Placement, screen zones, brightness, phone controls and saved layouts |
 | [Troubleshooting](docs/troubleshooting.md) | No data, lag, lights not following, Wi-Fi tips |
 | [Protocol](docs/protocol.md) | The box's broadcast format, for porting to other boxes |
-| [Development](docs/development.md) | Tests, the card test page, releasing |
+| [Development](docs/development.md) | Tests, the card API and releases |
+
+## A note from the room card contributor
+
+One of my favourite parts of this project is seeing a colour from the corner of the picture
+reach a light across the room. I wanted to make it easier to experiment with that moment,
+keep the settings that already work and try a new idea from a phone.
+
+This contribution is a small love letter to the project. Thank you to
+[@jkomaha](https://github.com/jkomaha) for making local sync possible and to everyone
+who has shared a setup, tracked down a bug or helped another person get their lights working.
 
 [Changelog](CHANGELOG.md) · [MIT licence](LICENSE)

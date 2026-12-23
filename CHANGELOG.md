@@ -1,6 +1,104 @@
 # Changelog
 
-All notable changes. Versions follow the GitHub releases.
+Published versions follow the GitHub releases.
+
+## Unreleased · 0.6.4 beta 6
+
+Changes since 0.6.3. The [room card walkthrough](docs/room-card.md#your-first-layout)
+shows how to try a new mapping while keeping the current one.
+
+### Multiple sync boxes
+
+* Add a named Home Assistant entry for each box. One receiver listens for broadcasts and
+  routes frames by sender address. Unloading one entry leaves the others listening.
+* Pick a detected IPv4 address or enter one manually. Setup checks for invalid and duplicate
+  addresses and prompts you to pin the first box before adding another.
+* Choose a box in the dashboard editor or switch rooms in the card. The card prompts before
+  discarding unsaved edits. Each box stores its own active room, saved layouts and output levels.
+
+### Saved layouts and trials
+
+* **Preview** opens a live plan, named layout, Hue reference or protected backup in the editor.
+  **Save this layout** stores a named draft without applying it. Add up to five tags, search
+  by name or tag, edit tags separately and delete unwanted custom layouts.
+* Save an edited preview under a new name, or confirm replacement of the original by name and box.
+  The integration rejects stale replacements, protected names and changes to an existing Hue reference.
+* **Try on lights** tests the draft during active playback for up to 30 seconds. The box restores
+  the previous plan even if the card closes. Use **Restore now** to stop early or **Keep changes**
+  to make the trial permanent. A trial cannot switch Hue areas.
+* **Apply to lights** makes the draft live. The first permanent change saves **Before first edit**.
+  Named copies and the active room are stored separately from output configuration.
+
+### Room, TV and light placement
+
+* Guided setup takes you through placement, screen zones and brightness. Switch between a
+  top-down plan and straight or angled height views. Rotate the view without moving the lights.
+* Draw irregular walls, undo corners or reset to a rectangle. Enter a TV diagonal and mounting
+  height. Use wall snapping, height guides and optional snapping to the screen edges or centre.
+* Attach lights to a moving TV, keep freestanding lights independent and add an optional viewing
+  position. The screen glow follows the preview colours. The decorative cabinet has been removed.
+* Select lights by name below the plan. **Identify on tap** can briefly highlight a syncing device.
+  New rooms keep unplaced outputs on their configured mappings unless you enable pausing.
+
+### Colour mapping and balance
+
+* Start with a still rainbow or opt into **Live TV colours**. Choose configured colours, spatial
+  mapping, ordered screen zones or advanced strip ranges. Existing spatial layouts keep their mapping.
+* Select several zones for a single light and combine them by average, dominant, brightest or
+  most vibrant colour. Edge and perimeter shortcuts build ordered paths for strips.
+* Use **Brightness balance** to adjust Hue lamps and gradients, WLED controllers, Twinkly
+  outputs and colour light groups. Master brightness and output switches still apply.
+* **Sync options → Advanced** exposes the existing smoothing and snap threshold entities.
+  These affect the selected box immediately across layouts. At smoothing 1 the threshold is inactive.
+
+### WLED strips
+
+* Look up controllers by Home Assistant device name or address. Setup shows the controller,
+  LED count, a 300-LED wiring example and a diagram of the four directions.
+* Inspect configured ranges read-only. Copy them into **Advanced segments** to edit and validate
+  a layout-specific override. Unlisted LEDs can retain their configured mapping.
+* Map multiple runs on a controller using inclusive LED ranges. Draw bends, close a loop,
+  create a circle, oval or frame, and adjust dimensions, orientation, first LED and direction.
+* Estimate side lengths, adjust LED counts and highlight one section on the physical strip
+  for four seconds. This check is separate from a whole-room trial.
+
+### Hue and other outputs
+
+* Configure a Hue area’s inclusion and brightness settings for other outputs. Restore the
+  selected area by ID. A saved layout can remember its Hue area and brightness overrides.
+* Use bridge positions as a starting point, move a lamp locally or relink it to Hue. Refresh
+  positions during streaming without writing room geometry to the bridge.
+* Group compatible Hue gradient segments in device order. Check channel membership before
+  applying stored overrides. Support custom ranges by segment index.
+* Apply selected zones to Twinkly and Home Assistant colour lights. Use identification flashes
+  to check which physical light corresponds to a point on the plan.
+* The **Hue area or layout** device selector supports immediate changes from Home Assistant
+  and automations. Selecting a plain area clears active placements. Saved copies remain available.
+
+### Optional TV controls
+
+* Link a TV light or switch to each box. Enable automatic start, automatic stop and brightness
+  following independently. All three switches start off.
+* Use the TV light or a separate brightness source. Dimming below the starting level reduces
+  the room proportionally to the percentage points lost. Raising it restores at most the preset level.
+* Ignore unavailable source states and guard against linking a driven light back to its own sync controls.
+
+### Dashboard, mobile and testing
+
+* Narrow cards group room and view tools in collapsible menus. The strip editor shows a single
+  corner with full coordinates and separates shape controls from colour direction. Wider cards
+  retain the side-by-side layout.
+* Register the versioned dashboard resource automatically and supply light and dark integration
+  icons. Still previews receive status and position changes without live colour frames.
+  Existing WebSocket subscribers keep colour updates by default.
+* Add Python coverage for multiple entries, layout storage, trials, Hue references, TV links and
+  strip sampling. Add Node tests for geometry, preview behaviour, replacement and per-box controls.
+* Expand the setup and troubleshooting guides with an illustrated room tutorial and examples
+  captured using simulated devices.
+
+An anonymous contributor designed and tested the multi-room workflow, guided the room and
+strip editor changes, and contributed the implementation, regression tests and illustrated guides.
+Hardware verification of this beta is still in progress.
 
 ## 0.6.3 (2026-12-21)
 

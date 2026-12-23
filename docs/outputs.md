@@ -1,11 +1,11 @@
 # Outputs
 
-The integration entry is the sync box. Everything it drives is an **output**: a sub-entry added from the
-integration page, or from the room card's **Add a light to the sync**. Each output has a **Sync** switch and a
-**Brightness**; the box's Screen sync, Brightness, Smoothing and Snap apply on top.
+Each integration entry represents one sync box. Add its **outputs** on the integration page or use
+**Add lights → Add more lights to this room** on the card. Each output has a **Sync** switch and
+a **Brightness** control. The box's Screen sync, Brightness, Smoothing and Snap threshold apply to all its outputs.
 
-When a [room layout](room-card.md) is saved, each placed output follows the room instead of the settings
-below, and outputs that aren't placed stay idle.
+The [room card](room-card.md) lets you save alternate mappings per light or strip without replacing its settings.
+New rooms keep unplaced outputs running by default. The room can optionally pause them.
 
 ## The screen grid
 
@@ -19,7 +19,7 @@ Settings below refer to it with:
 
 ## WLED
 
-Enter the controller's host or IP. The LED count is read from the controller when the output is added;
+Select the controller by its Home Assistant device name and address, or enter a host or IP manually. The LED count is read from the controller when the output is added;
 after changing it in WLED, open the output's **⋮ → Reconfigure** and submit to read it again.
 Frames go out over **DDP (UDP 4048) at 40 fps**. When the box stops, the integration stops sending and WLED returns
 to its own effect after a few seconds.
@@ -31,11 +31,16 @@ the screen's sides, and the back wall the bottom.
 **Segments:** one line per run of LEDs, `<first>-<last> <region or path>`:
 
 ```
-0-29    right B>T     # up the right of the TV
-30-89   top R>L       # across the top
-90-119  left T>B      # down the left
-120-149 center        # one solid colour, e.g. a shelf strip
+0-49 left B>T
+50-149 top L>R
+150-199 right T>B
+200-299 bottom R>L
 ```
+
+![Clockwise TV layout with 300 LEDs](../custom_components/syncbox_wled/frontend/segments.svg)
+
+From the front, LED 0 is at bottom left. Both endpoints count. The example uses 50, 100, 50 and 100 LEDs.
+Scale the ranges to your own strip. A new 300-LED segment layout starts with these four lines.
 
 Turn WLED on (in WLED or Home Assistant): a WLED that is switched off ignores the stream.
 
@@ -51,6 +56,32 @@ Streams over the Hue **Entertainment API** at about 25 updates a second.
 
 While streaming, the bridge locks those lamps to the stream; they return to normal a few seconds after it stops.
 The output's Sync switch has `streaming` and `last_error` attributes.
+
+### Area presets
+
+Add your WLED, colour light and Twinkly outputs first. Add each entertainment area separately.
+Choose **Set up a preset for other lights and strips** when adding or reconfiguring an area.
+For each output choose whether to include it and set its brightness as a percentage of its normal level.
+For example, a strip set to 80% with a 50% movie preset runs at 40% when master brightness is 100%.
+A group of lights shares one setting. Add each bulb separately for individual control.
+
+Only the selected Hue area streams. The integration remembers the area by its ID. If you remove it,
+the first available area becomes active. The Sync switch attribute `preset_percent` shows the active
+multiplier, with 0 for an excluded output. New outputs default to 100% until configured.
+To change a preset, reconfigure its Hue area. Leaving the preset checkbox unchecked preserves existing settings.
+
+### Switching layouts from Home Assistant
+
+The device’s **Hue area or layout** control and the `select.select_option` action apply a choice immediately.
+Use **Preview** on the room card to inspect a layout first.
+
+| Selection | Effect on the active room |
+| --- | --- |
+| A name ending in **· CUSTOM** | Loads the saved positions, levels, mappings and any linked Hue area. |
+| A plain Hue area | Clears live placements and returns to the configured mappings for that area. |
+| **Configured outputs** on a box without Hue | Clears live placements and returns to the original output settings. |
+
+Named copies remain in the library. Save the current plan first if you want to return to it.
 
 ## Twinkly
 

@@ -10,6 +10,9 @@ custom_components/syncbox_wled/
   outputs.py       WLED (DDP) and colour-light outputs
   hue_output.py    Hue Entertainment output, hue_stream.py the DTLS client
   room.py          room storage, websocket API, card registration
+  select.py        active Hue area and saved layout selector
+  discovery.py     WLED controller names from the Home Assistant registry
+  switch.py        sync switches, optional TV links and relative brightness
   frontend/syncbox-room-card.js   the dashboard card (no build step)
 ```
 
@@ -19,19 +22,26 @@ custom_components/syncbox_wled/
 python -m pytest tests/test_protocol.py tests/test_layout.py   # pure tests, any Python 3.12+
 pip install pytest-homeassistant-custom-component              # needs Python 3.14
 python -m pytest                                               # everything
+node --check custom_components/syncbox_wled/frontend/syncbox-room-card.js
+node --test tests/test_card.cjs                                # no npm dependencies
 ```
 
-CI runs hassfest, the HACS check and the full test suite on every push.
+CI runs hassfest, the HACS check, Python tests and a JavaScript syntax check on pushes and pull requests.
+Run the Node tests locally to check card behaviour.
 
-`roommap.py` and the card both implement the mapping. Change them together; `tests/test_layout.py` covers the Python side.
+`roommap.py` and the card both implement the mapping. Change them together and check both
+`tests/test_layout.py` and `tests/test_card.cjs`.
 
 ## Card
 
 The card is plain JavaScript served from the integration. To try it without Home Assistant, load it in a page with a
-fake `hass` object whose `callWS` answers `syncbox_wled/room/get`, `room/save` and `room/add_output`.
+fake `hass` object. Implement `callWS` for the `syncbox_wled/room/` endpoints you exercise
+(`get`, `layout`, `save`, `segments`, `trial`, `identify` and `add_output`). Provide
+`connection.subscribeMessage` for status and live colours. The advanced controls read
+`hass.states` and call `number.set_value` for the number entities returned by `room/get`.
 
 ## Releasing
 
-1. Bump `version` in `manifest.json` and add the entry to `CHANGELOG.md`.
+1. Bump `version` in `manifest.json`, match the card resource version in `room.py` and update `CHANGELOG.md`.
 2. Commit, push, and create a GitHub release named `vX.Y.Z`.
 3. The release workflow checks that the tag matches the manifest and attaches `syncbox_wled.zip`.

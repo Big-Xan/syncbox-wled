@@ -9,15 +9,26 @@ and every output's state and last error (Hue keys are removed).
 * Home Assistant must be on the **same subnet/VLAN** as the box. The colours are a broadcast and don't cross routers.
 * Check that something on the network sees it: `sudo tcpdump -ni any udp port 19875` on any Linux host on that subnet.
 
+## Streaming is running but no lights change
+
+**Streaming** means the box is sending frames. Check **Screen sync** on the box device and **Sync**
+on the output. Play a bright scene and watch the **Screen colour** sensors. If they stay black,
+check the picture and Wi-Fi sync on the source box. Check the output level in **Brightness balance**
+and any exclusions for the active Hue area.
+
+## My placements disappeared after switching a Hue area
+
+The device selector applies the area immediately. Open the room card, select a saved layout
+and choose **Preview**. Check the lights and levels, then choose **Apply to lights** to restore it.
+If you have no named copy, preview **Before first edit** to check what it contains.
+
 ## Lights flicker, even with the picture paused
 
-More than one sync box may be broadcasting on the network. From 0.6.3 the integration follows only one: the first it
-hears, switching only after that box has been silent for a minute. The log warns when it hears another.
+If several boxes are broadcasting, reserve a different IP address for each. Set **Sync box IP address** in each entry’s **Configure** menu and check that different boxes are not driving the same output.
 
-To choose the box yourself, open the integration's **Configure** and set **Sync box IP address**. Give that box a fixed
-address (DHCP reservation) in your router. The diagnostics download lists every box heard, under `boxes`.
+## The rainbow stays still
 
-On older versions, turn off Wi-Fi sync on the other box or unplug it.
+This is the default preview. Enable **Live TV colours** under **Screen mapping** during playback. For a temporary test on hardware, change the draft and use **Try on lights** with the current area streaming.
 
 ## The card shows "Configuration error" or an old version
 
@@ -27,13 +38,13 @@ clear the frontend cache from the app's settings.
 ## A WLED stays dark
 
 * The WLED itself must be **on**. A WLED switched off (from its app, Home Assistant, HomeKit, a scene) ignores the stream.
-* With a saved room layout, only lights **placed on the plan** run.
+* If **Pause outputs left off the plan** is on, place the output on the plan or turn that option off, then choose **Apply to lights**.
 * The output's Sync switch and Brightness, and the box's Screen sync, must be on.
 * WLED's *Info* page shows **Live: DDP** and the sender's address while it is receiving.
 
 ## A light keeps syncing after removing it from the plan
 
-From 0.5.2 unplaced outputs are idle once a layout exists. To remove an output completely, delete it on the
+New rooms let unplaced outputs follow their original settings. Use the output’s Sync switch to stop it. To remove an output completely, delete it on the
 integration page.
 
 ## Lights lag behind the picture
@@ -54,4 +65,4 @@ the Wi-Fi hops are usually the problem.
 
 * The output's Sync switch shows `last_error`. If it points at authentication, re-add the area using the link button.
 * Only one entertainment stream can run per bridge. Stop the Hue Sync app or box first.
-* Lamps must be in the selected entertainment area, and placed on the room plan if a layout is saved.
+* Check the selected entertainment area, exclusions and brightness. If **Pause outputs left off the plan** is enabled, place the intended output or turn pausing off.
