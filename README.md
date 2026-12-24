@@ -25,7 +25,7 @@ own requirements.
 The biggest update so far, and a community contribution by
 [@Big-Xan](https://github.com/Big-Xan): **about 7,500 new lines of code, tests and guides across 46 files**.
 It rebuilds the room card and adds saved layouts, support for several boxes and illustrated guides.
-The project now has **167 automated tests**, up from 34. See the [credits](#credits).
+The project now has **179 automated tests**, up from 34. See the [credits](#credits).
 
 <img align="right" width="230" src="docs/images/mobile-height.png" alt="The room card on a phone, with room tools and height controls open">
 
@@ -36,8 +36,8 @@ The project now has **167 automated tests**, up from 34. See the [credits](#cred
 * **Choose what each light follows.** Pick screen zones and combine them by average, dominant,
   brightest or most vibrant colour. Set a brightness per light or controller.
 * **Better strip tools.** Draw bends, loops and rings, check side lengths and highlight a range on the strip.
-* **Safer saving.** Every save is checked, and the last five live layouts you didn't save are kept.
-* **Fixes for every setup.** Colour lights dim fully, Hue stops cleanly and WLED controllers keep their names.
+* **Safer saving.** Every save is checked, and up to five previous live layouts are kept.
+* **Fixes for every setup.** Colour lights dim lower, Hue stops cleanly and WLED controllers keep their names.
 
 The [changelog](CHANGELOG.md) has the full list.
 
@@ -73,7 +73,7 @@ Extract it so the manifest is at `config/custom_components/syncbox_wled/manifest
 > copy its `custom_components/syncbox_wled` directory into `config/custom_components/`, restart
 > and refresh the dashboard. Keep your existing integration entries.
 
-> **Upgrading from 0.6.3 or an earlier beta?** Make a Home Assistant backup first and check that it finished.
+> **Upgrading from 0.6.3, or from beta 8 or earlier?** Make a Home Assistant backup first and check that it finished.
 > Your first save moves the box's room and layouts into a new file. The old files stay as they were, so
 > [going back](docs/troubleshooting.md#going-back-to-an-earlier-version) shows your room from that moment.
 > Changes you make in the older version aren't picked up when you upgrade again.

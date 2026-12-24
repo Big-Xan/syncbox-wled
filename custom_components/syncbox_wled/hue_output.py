@@ -69,6 +69,7 @@ class HueOutput(OutputBase):
         self._devices: dict[str, str] = {}  # entertainment service -> its device
         self.channel_info: list[dict] = []  # for the room card: id, name, Hue position
         self._pending: asyncio.Task | None = None
+        self._lock = asyncio.Lock()  # one request at a time decides what the area does
         self._last_send = 0.0
         self._last_data = 0.0
         self._retry_after = 0.0
@@ -90,24 +91,27 @@ class HueOutput(OutputBase):
         self.members, self.positions, self._channels = members, positions, mapped
         self._refresh_after = time.monotonic() + 30
 
-    async def flash(self) -> None:
+    async def flash(self, channels: set[int] | None = None) -> None:
         """Let the bridge blink the lamps. Starting a stream for this would turn the rest of the area black.
 
         The bridge blinks whole lamps, so a gradient strip can't show a single segment this way.
         """
-        if self.active or self._pending:
-            await self.stop()
-        channels = self.channel_info or await self.fetch_channels()
-        services = {m["service"]["rid"] for c in channels if c["channel"] in self.identify_channels for m in c["members"]}
-        devices = {self._devices[rid] for rid in services if rid in self._devices}
-        if not devices:
-            raise HueStreamError("lamp not found")
-        for device in devices:
-            async with self._session.put(f"https://{self.host}/clip/v2/resource/device/{device}", ssl=False,
-                                         json={"identify": {"action": "identify"}},
-                                         headers={"hue-application-key": self._app_key},
-                                         timeout=aiohttp.ClientTimeout(total=5)) as r:
-                r.raise_for_status()
+        wanted = set(channels or ())  # identify_channels may belong to the next tap by the time the bridge answers
+        async with self._lock:
+            if self._closed:
+                return
+            await self._halt()
+            info = self.channel_info or await self.fetch_channels()
+            services = {m["service"]["rid"] for c in info if c["channel"] in wanted for m in c["members"]}
+            devices = {self._devices[rid] for rid in services if rid in self._devices}
+            if not devices:
+                raise HueStreamError("lamp not found")
+            for device in devices:
+                async with self._session.put(f"https://{self.host}/clip/v2/resource/device/{device}", ssl=False,
+                                             json={"identify": {"action": "identify"}},
+                                             headers={"hue-application-key": self._app_key},
+                                             timeout=aiohttp.ClientTimeout(total=5)) as r:
+                    r.raise_for_status()
 
     async def _refresh_positions(self):
         """Read positions without starting or interrupting an entertainment stream."""
@@ -119,6 +123,10 @@ class HueOutput(OutputBase):
             _LOGGER.debug("Keeping last Hue positions after refresh failed: %s", err)
 
     async def _start(self) -> None:
+        async with self._lock:
+            await self._connect()
+
+    async def _connect(self) -> None:
         try:
             info = await self._api("GET")
             cfg = info["data"][0]
@@ -137,9 +145,13 @@ class HueOutput(OutputBase):
         finally:
             self._pending = None
 
-    async def stop(self) -> None:
+    async def _release(self) -> None:
         if self._pending:
             await self._pending
+        async with self._lock:
+            await self._halt()
+
+    async def _halt(self) -> None:
         if self._refresh_task:
             self._refresh_task.cancel()
             await asyncio.gather(self._refresh_task, return_exceptions=True)
@@ -160,12 +172,13 @@ class HueOutput(OutputBase):
         if streaming:
             self._last_data = now
         elif self.active and now - self._last_data > STOP_AFTER:
-            asyncio.get_running_loop().create_task(self.stop())
+            if not self._lock.locked():
+                asyncio.get_running_loop().create_task(self._release())
             return
         if not streaming:
             return
         if not self._stream:
-            if not self._pending and now >= self._retry_after:
+            if not self._pending and not self._lock.locked() and now >= self._retry_after:
                 self._pending = asyncio.get_running_loop().create_task(self._start())
             return
         if self.active and now >= self._refresh_after and (not self._refresh_task or self._refresh_task.done()):
@@ -189,9 +202,9 @@ class HueOutput(OutputBase):
             else:
                 r, c = channel_zone(x, z, cols, rows)
                 v = zones[r * cols + c]
-            if ch in self.identify_channels and (pulse := self.pulse(now)):
-                v = tuple(c*pulse for c in HIGHLIGHT)
             gain = self.gains.get(ch, 100) / 100 if matched else 1
+            if ch in self.identify_channels and (pulse := self.pulse(now)):
+                v, gain = tuple(c*pulse for c in HIGHLIGHT), 1  # a muted lamp can be found too
             frame[ch] = tuple(min(255, int(v[i] * brightness * gain)) for i in range(3))  # type: ignore[assignment]
         try:
             self._stream.send(frame)

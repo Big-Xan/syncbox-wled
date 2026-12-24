@@ -2,7 +2,7 @@
 
 Published versions follow the GitHub releases.
 
-## Unreleased · 0.6.4 beta 13
+## Unreleased · 0.6.4 beta 14
 
 Changes since 0.6.3. The [room card walkthrough](docs/room-card.md#your-first-layout)
 shows how to try a new mapping while keeping the current one.
@@ -30,7 +30,7 @@ shows how to try a new mapping while keeping the current one.
 * Two open dashboards no longer overwrite each other silently. Replacing or deleting a preset from an
   outdated card is refused, also after a restart. **Apply to lights** asks first if the live layout
   changed somewhere else. The card locks briefly while a layout loads, so a slow answer can't undo newer edits.
-* The last five live layouts that weren't saved are kept as **Previous live layout** with their time.
+* Up to five previous live layouts that weren't saved are kept as **Previous live layout** with their time.
 * A box's live room, presets and backups now share one file. A failed write is reported and changes
   nothing, on the lights or in storage. The files from earlier versions are read once and left as they are.
 * If Home Assistant can't check whether a change was saved, or its answer gets lost, the card says so and looks up
@@ -61,7 +61,7 @@ shows how to try a new mapping while keeping the current one.
 * Attach lights to a moving TV, keep freestanding lights independent and add an optional viewing
   position. The screen glow follows the preview colours. The decorative cabinet has been removed.
 * Select lights by name below the plan. **Identify on tap** makes a light flash briefly, also while
-  **Screen sync** is off. Lights that were off go back off.
+  **Screen sync** is off. The light then goes back to what it was doing.
   New rooms keep unplaced outputs on their configured mappings unless you enable pausing.
 
 ### Colour mapping and balance

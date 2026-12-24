@@ -133,15 +133,20 @@ class TwinklyOutput(OutputBase):
         self._prev_mode: str | None = None
         self._token8 = b""
         self._tx: socket.socket | None = None  # opened on first frame
-        self._busy = False
+        self._lock = asyncio.Lock()  # one mode change at a time, up to the tree's answer
+        self._keep_rt = False  # another app already had the tree in real-time mode when it was asked to flash
         self._last_send = self._last_data = self._last_check = 0.0
         self._retry_after = 0.0
         self.active = False
         self.error: str | None = None
 
     # -------------------------------------------------------------- lifecycle
-    async def _start(self) -> None:
-        self._busy = True
+    async def _start(self, flash: bool = False) -> None:
+        async with self._lock:
+            if not self.active:
+                await self._take_over(flash)
+
+    async def _take_over(self, flash: bool) -> None:
         try:
             if not self.coords:
                 g = await self.api.gestalt()
@@ -152,6 +157,7 @@ class TwinklyOutput(OutputBase):
             mode = await self.api.mode()
             if mode != "rt":
                 self._prev_mode = mode
+            self._keep_rt = flash and mode == "rt"
             await self.api.set_mode("rt")
             self._token8 = base64.b64decode(self.api.token or "")[:8]
             self.active, self.error = True, None
@@ -161,34 +167,34 @@ class TwinklyOutput(OutputBase):
             self.error = str(err) or type(err).__name__
             self._retry_after = time.monotonic() + 15
             _LOGGER.warning("Twinkly %s: start failed: %s", self.host, self.error)
-        finally:
-            self._busy = False
 
     async def _check(self) -> None:
         """Keep real-time mode (the app or HA may have changed it) and the token fresh."""
-        self._busy = True
-        try:
-            if await self.api.mode() != "rt":
-                await self.api.set_mode("rt")
-            self._token8 = base64.b64decode(self.api.token or "")[:8]
-            self.error = None
-        except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError) as err:
-            self.error = str(err) or type(err).__name__
-        finally:
-            self._busy = False
+        async with self._lock:
+            if not self.active:
+                return
+            try:
+                if await self.api.mode() != "rt":
+                    await self.api.set_mode("rt")
+                self._token8 = base64.b64decode(self.api.token or "")[:8]
+                self.error = None
+            except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+                self.error = str(err) or type(err).__name__
 
-    async def stop(self) -> None:
-        if not self.active:
-            return
-        self.active = False
-        try:
-            await self.api.set_mode(self._prev_mode or "movie")
-        except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError) as err:
-            _LOGGER.debug("Twinkly %s: restoring mode failed: %s", self.host, err)
+    async def _release(self) -> None:
+        async with self._lock:
+            if not self.active:
+                return
+            self.active = False
+            if self._keep_rt:
+                return
+            try:
+                await self.api.set_mode(self._prev_mode or "movie")
+            except (TwinklyError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+                _LOGGER.debug("Twinkly %s: restoring mode failed: %s", self.host, err)
 
     def close(self) -> None:
-        if self._flash:
-            self._flash.cancel()
+        super().close()
         if self._tx:
             self._tx.close()
 
@@ -231,16 +237,17 @@ class TwinklyOutput(OutputBase):
         loop = asyncio.get_running_loop()
         if live:
             self._last_data = now
-        elif self.active and now - self._last_data > STOP_AFTER:
-            loop.create_task(self.stop())
+        elif self.active and now - self._last_data > STOP_AFTER and not self._flashing:
+            if not self._lock.locked():
+                loop.create_task(self._release())
             return
         if not live:
             return
         if not self.active:
-            if not self._busy and now >= self._retry_after:
+            if not self._lock.locked() and now >= self._retry_after:
                 loop.create_task(self._start())
             return
-        if not self._busy and now - self._last_check > CHECK_EVERY:
+        if not self._lock.locked() and now - self._last_check > CHECK_EVERY:
             self._last_check = now
             loop.create_task(self._check())
         if now - self._last_send < 1 / FPS:
@@ -256,17 +263,17 @@ class TwinklyOutput(OutputBase):
             self.led_count or len(self.coords))
 
     async def _run_flash(self) -> None:
-        if not self.active and not self._busy:
-            await self._start()
-            self.identify_until = time.monotonic() + IDENTIFY_FOR  # logging in took a while
+        if not self.active:
+            await self._start(flash=True)
+            self.identify_until = max(self.identify_until, time.monotonic() + IDENTIFY_FOR)  # logging in took a while
         try:
-            while self.active and not self.live and (pulse := self.pulse(time.monotonic())):
+            while self.active and not self.live and (pulse := self._highlighting()):
                 self._last_data = time.monotonic()
                 self._send(self._highlight((self.brightness or 100) / 100 * pulse))
                 await asyncio.sleep(1 / FPS)
         finally:
             if not self.live:
-                await self.stop()
+                await self._release()
 
     def _send(self, data: bytes) -> None:
         if self._tx is None:

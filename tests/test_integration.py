@@ -1986,7 +1986,8 @@ async def test_sync_waits_for_a_flash_to_end(hass, room_box):
         await lamp._flash
     lamp.update([[9, 9, 9]] * 24, 6, 4, 1, True)
     await hass.async_block_till_done()
-    assert calls == [("scene", "create"), ("light", "turn_on"), ("scene", "turn_on")] + [("scene", "create"), ("light", "turn_on")]
+    # The lamp may still report the flash for a moment, so sync keeps the snapshot from before it.
+    assert calls == [("scene", "create"), ("light", "turn_on"), ("scene", "turn_on"), ("light", "turn_on")]
 
 
 @pytest.mark.parametrize("answers", [True, False])
@@ -2046,3 +2047,245 @@ async def test_twinkly_identify_gives_the_tree_its_mode_back():
         await out.flash()
         await out._flash
     assert modes == ["off", "rt", "off"] and frames and len(frames[0]) == 12 and not out.active
+
+
+GREY = [[90, 90, 90]] * 24
+
+
+@asynccontextmanager
+async def _slow_lamp(hass, hass_ws_client):
+    """A lamp that starts off and takes a moment to obey, behind the real scene services."""
+    from homeassistant.setup import async_setup_component
+    on = {"supported_color_modes": ["rgb"], "color_mode": "rgb"}
+    async with _box(hass, hass_ws_client, LAMP) as (entry, send, _, _plan):
+        for service in ("create", "turn_on"):
+            hass.services.async_remove("scene", service)
+        assert await async_setup_component(hass, "scene", {})
+        await hass.async_block_till_done()
+
+        async def turn_on(call):
+            hass.states.async_set("light.one", "on", {**on, "brightness": call.data.get("brightness", 255),
+                                                      "rgb_color": call.data.get("rgb_color", (255, 255, 255))})
+
+        async def turn_off(_call):
+            await asyncio.sleep(.09)
+            hass.states.async_set("light.one", "off", {"supported_color_modes": ["rgb"]})
+
+        hass.services.async_register("light", "turn_on", turn_on)
+        hass.services.async_register("light", "turn_off", turn_off)
+        hass.states.async_set("light.one", "off", {"supported_color_modes": ["rgb"]})
+        yield entry, send
+
+
+async def _until(done, seconds=5):
+    async with asyncio.timeout(seconds):
+        while not done():
+            await asyncio.sleep(.01)
+
+
+def _flashing(lamp):
+    return lamp._flash is not None and not lamp._flash.done()
+
+
+@pytest.mark.parametrize("released", [False, True])
+async def test_identify_after_tv_colours_leaves_an_off_lamp_off(hass, hass_ws_client, released):
+    """The flash must not remember a TV colour that sync is still taking off the lamp."""
+    async with _slow_lamp(hass, hass_ws_client) as (entry, send):
+        lamp = entry.runtime_data.outputs[0]
+        await entry.runtime_data.stop()
+        lamp._closed = False
+        lamp.live = False
+        lamp.update(GREY, 6, 4, 1, True)
+        await _until(lambda: hass.states.get("light.one").attributes.get("brightness") == 90)
+        if released:  # sync gives the lamp back by itself, and the tap comes right after
+            lamp._last_live -= 6
+            lamp.update(GREY, 6, 4, 1, False)
+        assert (await send("identify", output=lamp.subentry_id))["success"]
+        await _until(lambda: hass.states.get("light.one").attributes.get("brightness") == 255)
+        await _until(lambda: not _flashing(lamp))
+        await asyncio.sleep(.2)
+        assert hass.states.get("light.one").state == "off"
+
+
+@pytest.mark.parametrize("then", ["tap", "sync"])
+async def test_reload_during_a_flash_leaves_an_off_lamp_off(hass, hass_ws_client, then):
+    async with _slow_lamp(hass, hass_ws_client) as (entry, send):
+        old = entry.runtime_data.outputs[0]
+        await send("identify", output=old.subentry_id)
+        await _until(lambda: hass.states.get("light.one").state == "on")
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert not _flashing(old) and hass.states.get("light.one").state == "off"
+        lamp = entry.runtime_data.outputs[0]
+        assert lamp is not old
+        if then == "tap":
+            await send("identify", output=lamp.subentry_id)
+            await _until(lambda: hass.states.get("light.one").state == "on")
+            await _until(lambda: not _flashing(lamp))
+        else:
+            await entry.runtime_data.stop()
+            lamp.update(GREY, 6, 4, 1, True)
+            await _until(lambda: hass.states.get("light.one").state == "on")
+            await lamp.stop()
+        await asyncio.sleep(.2)
+        assert hass.states.get("light.one").state == "off"
+
+
+async def test_sync_starting_during_a_flash_still_ends_with_the_lamp_off(hass, hass_ws_client):
+    async with _slow_lamp(hass, hass_ws_client) as (entry, send):
+        lamp = entry.runtime_data.outputs[0]
+        await send("identify", output=lamp.subentry_id)
+        await _until(lambda: hass.states.get("light.one").state == "on")
+        entry.runtime_data._task.cancel()
+
+        def synced():
+            lamp.update(GREY, 6, 4, 1, True)
+            return hass.states.get("light.one").attributes.get("brightness") == 90
+
+        await _until(synced)
+        assert not _flashing(lamp)
+        await lamp.stop()
+        await asyncio.sleep(.2)
+        assert hass.states.get("light.one").state == "off"
+
+
+class _Bridge:
+    """A Hue bridge that answers after a moment and records what overlaps."""
+
+    def __init__(self, out):
+        self.log, self.open, self.overlap = [], 0, False
+        self.answers = asyncio.Event()
+        self.answers.set()
+        out._api, out._session = self.api, self
+        out.channel_info = [{"channel": i, "members": [{"service": {"rid": f"ent{i}"}}]} for i in range(3)]
+        out._devices = {f"ent{i}": f"dev{i}" for i in range(3)}
+
+    async def _answer(self, what):
+        self.overlap = self.overlap or self.open > 0
+        self.open += 1
+        self.log.append(what)
+        await asyncio.sleep(.03)
+        await self.answers.wait()
+        self.open -= 1
+
+    async def api(self, method, body=None):
+        await self._answer((body or {}).get("action", "read"))
+        return {"data": [{"channels": [{"channel_id": i, "position": {"x": 0, "y": 0, "z": 0}, "members": []}
+                                       for i in range(3)]}]}
+
+    @asynccontextmanager
+    async def put(self, url, **_kwargs):
+        from unittest.mock import Mock
+        await self._answer(url.rsplit("/", 1)[-1])
+        yield Mock()
+
+
+async def test_hue_flashes_each_tapped_lamp_and_never_overlaps_a_stream():
+    from unittest.mock import Mock
+    from custom_components.syncbox_wled import hue_output
+    out = hue_output.HueOutput("h", "Movie", None, "192.0.2.20", "app", "00" * 16, "cfg")
+    bridge = _Bridge(out)
+    stream = Mock()
+    out.active, out._stream = True, Mock()
+    await asyncio.gather(out.flash({1}), out.flash({2}))  # both tapped while the bridge is still stopping
+    assert bridge.log == ["stop", "dev1", "dev2"] and not bridge.overlap
+
+    bridge.log.clear()
+    with patch.object(hue_output, "HueStream", return_value=stream):
+        bridge.answers.clear()
+        tap = asyncio.create_task(out.flash({0}))
+        await _until(lambda: bridge.log)
+        for _ in range(3):  # a trial starts before the bridge has answered
+            out.update(GREY, 6, 4, 1, True)
+            await asyncio.sleep(.001)
+        assert not stream.send.called and bridge.log == ["dev0"]
+        bridge.answers.set()
+        await tap
+        async with asyncio.timeout(3):
+            while not stream.send.called:
+                out.update(GREY, 6, 4, 1, True)
+                await asyncio.sleep(.01)
+        assert bridge.log == ["dev0", "read", "start"] and not bridge.overlap
+        out.live = True
+        out.gains = {0: 0, 1: 0}  # a muted lamp can still be found
+        out.identify_channels, out.identify_until = {0}, float("inf")
+        out._last_send = 0
+        out.update(GREY, 6, 4, 1, True)
+        frame = stream.send.call_args.args[0]
+        assert frame[0] == (255, 235, 186) and frame[1] == (0, 0, 0)
+        await out.stop()
+
+
+def _tree(mode="off"):
+    from custom_components.syncbox_wled import twinkly_output as tw
+    out = tw.TwinklyOutput("t", "Tree", None, "192.0.2.30")
+    modes, frames = [mode], []
+
+    class Api:
+        token = "AAAAAAAAAAA="
+
+        async def gestalt(self):
+            return {"number_of_led": 4}
+
+        async def layout(self):
+            return None
+
+        async def mode(self):
+            return modes[-1]
+
+        async def set_mode(self, mode):
+            await asyncio.sleep(.02)
+            modes.append(mode)
+            await asyncio.sleep(.02)
+
+    out.api = Api()
+    out._send = lambda data: frames.append((modes[-1], max(data)))
+    return out, modes, frames
+
+
+@pytest.mark.parametrize("after", [.01, .03, .2, "restoring"])
+async def test_unloading_twinkly_during_a_flash_gives_its_mode_back(after):
+    out, modes, _ = _tree()
+    await out.flash()
+    if after == "restoring":
+        await _until(lambda: out.active)
+        await _until(lambda: not out.active)
+    else:
+        await asyncio.sleep(after)
+    await out.stop()
+    out.close()
+    await asyncio.sleep(.1)
+    assert modes[-1] == "off" and not out.active and out._flash.done()
+    await out.flash()
+    assert out._flash.done()
+
+
+async def test_twinkly_sync_and_taps_wait_for_the_mode_to_be_given_back():
+    out, modes, frames = _tree()
+    await out.flash()
+    await _until(lambda: out.active)
+    await _until(lambda: not out.active)
+    out.live = True
+    async with asyncio.timeout(3):
+        while not out.active or not frames or frames[-1][1] != 90:
+            out.update(GREY, 6, 4, 1, True)
+            await asyncio.sleep(.005)
+    assert modes == ["off", "rt", "off", "rt"] and all(mode == "rt" for mode, _ in frames)
+    out.live = False
+    await out.stop()
+    assert modes[-1] == "off"
+
+    await out.flash()
+    await _until(lambda: out.active)
+    await _until(lambda: not out.active)
+    count = len(frames)
+    out.identify_until = asyncio.get_running_loop().time() + .5
+    await out.flash()  # tapped again while the mode is being given back
+    await _until(lambda: out._flash.done())
+    assert len(frames) > count and modes[-1] == "off"
+
+
+async def test_twinkly_flash_leaves_someone_elses_realtime_mode_alone():
+    out, modes, frames = _tree("rt")
+    await out.flash()
+    await _until(lambda: out._flash.done())
+    assert frames and set(modes) == {"rt"} and not out.active

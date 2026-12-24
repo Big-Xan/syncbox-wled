@@ -117,7 +117,7 @@ Expand **Sync options → Advanced** to adjust the selected box. These are the e
 
 **Guided setup** walks through placement, screen zones and balancing. For a ring or frame choose **Wall** to open the tilted view during setup. **Finish** closes the guide. Choose **Save this layout** or **Apply to lights** separately.
 
-**Brightness balance** shows each placed Hue lamp or gradient strip and one level per other output. Strips on a single WLED controller share a level. Set a Hue lamp to 0% to send black, or another output to 0% to skip it. Output switches and master brightness still apply. **Identify on tap** makes a light flash briefly, whether **Screen sync** is on or off. With sync off, the light then goes back to what it was doing. A WLED strip can stay dark for a few seconds first. Without sync, the Hue bridge does the flashing, so a gradient strip flashes as a whole.
+**Brightness balance** shows each placed Hue lamp or gradient strip and one level per other output. Strips on a single WLED controller share a level. Set a Hue lamp to 0% to send black, or another output to 0% to skip it. Output switches and master brightness still apply. **Identify on tap** makes a light flash briefly, whether **Screen sync** is on or off. With sync off, plain colour lights and Twinkly are then put back as they were. WLED returns by itself when its realtime mode times out, so a strip can stay dark for a few seconds. Without sync, the Hue bridge does the flashing, so a gradient strip flashes as a whole.
 
 ![Brightness balance showing each light, its sampled colours and its level](images/brightness-balance.png)
 

@@ -22,6 +22,8 @@ _LOGGER = logging.getLogger(__name__)
 
 RELEASE_AFTER = 5.0  # s without screen data before plain lights are restored
 IDENTIFY_FOR = 0.85  # s
+SERVICE_WAIT = 5.0   # s to wait for a light that doesn't answer
+SETTLE = 2.0         # s in which a light may still report the colour it had before it was put back
 HIGHLIGHT = (255, 235, 186)
 
 
@@ -38,15 +40,32 @@ class OutputBase:
     identify_until = 0.0
     identify_range = None
     _flash: asyncio.Task | None = None
+    _ending = 0  # stop() calls in progress; they end a flash early
+    _closed = False
 
     def pulse(self, now):
         """Brief warm highlight with smooth fade."""
         return min(1.0, max(0.0, (self.identify_until - now) * 2))
 
-    async def flash(self) -> None:
+    @property
+    def _flashing(self) -> bool:
+        return self._flash is not None and not self._flash.done()
+
+    def _highlighting(self) -> float:
+        return 0.0 if self._ending else self.pulse(time.monotonic())
+
+    async def flash(self, channels: set[int] | None = None) -> None:
         """Show the highlight while nothing is being sent. Afterwards the light goes back to what it was doing."""
-        if not self._flash or self._flash.done():
-            self._flash = asyncio.get_running_loop().create_task(self._run_flash())
+        if not (self._flashing or self._ending or self._closed):
+            self._flash = asyncio.get_running_loop().create_task(self._flash_until_done())
+
+    async def _flash_until_done(self) -> None:
+        try:
+            await self._run_flash()
+            while self._highlighting() and not self.live:  # tapped again while the light was being put back
+                await self._run_flash()
+        except Exception:  # noqa: BLE001 - nobody waits for this task
+            _LOGGER.exception("Could not identify %s", self.title)
 
     async def _run_flash(self) -> None:
         raise NotImplementedError
@@ -55,12 +74,22 @@ class OutputBase:
         raise NotImplementedError
 
     async def stop(self) -> None:
-        """Release the lights (output may be resumed later)."""
+        """Release the lights (output may be resumed later). A flash ends and puts its light back first."""
+        self._ending += 1
+        try:
+            if self._flashing:
+                await asyncio.wait({self._flash})
+                self.identify_until = 0.0
+            await self._release()
+        finally:
+            self._ending -= 1
+
+    async def _release(self) -> None:
         return None
 
     def close(self) -> None:
-        """Free resources at unload."""
-        return None
+        """Free resources at unload, after stop()."""
+        self._closed = True
 
 
 class WledOutput(OutputBase):
@@ -98,7 +127,7 @@ class WledOutput(OutputBase):
     async def _run_flash(self) -> None:
         black = bytes(self.led_count * 3)
         while not self.live:
-            pulse = self.pulse(time.monotonic())
+            pulse = self._highlighting()
             self._send(self._highlight(black, (self.brightness or 100) / 100 * pulse) if pulse else black)
             if not pulse:
                 return  # without new frames WLED returns to its own state, on or off, after its realtime timeout
@@ -116,8 +145,7 @@ class WledOutput(OutputBase):
             _LOGGER.debug("DDP send to %s failed: %s", self.host, err)
 
     def close(self) -> None:
-        if self._flash:
-            self._flash.cancel()
+        super().close()
         self._tx.close()
 
 
@@ -140,7 +168,9 @@ class LightOutput(OutputBase):
         self._last_send = 0.0
         self._highlighted = False
         self._last_sent: tuple[tuple[int, int, int], int] | None = None
-        self._scene = "syncbox_restore_" + subentry_id.lower()
+        self._scene = "syncbox_restore_" + subentry_id.lower()  # the lights as they were before sync or a flash
+        self._settled = 0.0  # until then the scene, not the reported state, says how the lights should be
+        self._back: asyncio.Task | None = None
 
     def _has_colour(self, entity_id: str) -> bool:
         st = self.hass.states.get(entity_id)
@@ -150,26 +180,52 @@ class LightOutput(OutputBase):
     def _call(self, domain: str, service: str, data: dict) -> None:
         self.hass.async_create_task(self.hass.services.async_call(domain, service, data, blocking=False))
 
+    async def _do(self, domain: str, service: str, data: dict) -> bool:
+        """Wait until the lights have obeyed, but not forever."""
+        call = asyncio.ensure_future(self.hass.services.async_call(domain, service, data, blocking=True))
+        call.add_done_callback(lambda c: c.cancelled() or c.exception())
+        await asyncio.wait({call}, timeout=SERVICE_WAIT)
+        if call.done() and not call.cancelled() and (err := call.exception()):
+            _LOGGER.warning("%s: %s.%s failed: %s", self.title, domain, service, err)
+            return False
+        return True
+
+    def _put_back(self) -> asyncio.Task:
+        async def put_back() -> None:
+            try:
+                await self._do("scene", "turn_on", {"entity_id": f"scene.{self._scene}"})
+            finally:
+                self._settled = time.monotonic() + SETTLE
+
+        self._settled = float("inf")
+        self._back = self.hass.async_create_task(put_back())
+        return self._back
+
     async def _run_flash(self) -> None:
         """Sync restores these lights only if the user wants that. A flash always does."""
-        await self.stop()
-        scene = self._scene.replace("restore", "identify")
-        call = self.hass.services.async_call
-        await call("scene", "create", {"scene_id": scene, "snapshot_entities": self.entity_ids}, blocking=True)
+        if self._back:
+            await asyncio.wait({self._back})
+        if not (self._active and self.restore) and time.monotonic() >= self._settled:
+            if not await self._do("scene", "create", {"scene_id": self._scene, "snapshot_entities": self.entity_ids}):
+                return
+        self._active = False
+        self._last_sent = None
         try:
             colour = [e for e in self.entity_ids if self._has_colour(e)]
             white = [e for e in self.entity_ids if e not in colour]
             if colour:
-                await call("light", "turn_on", {"entity_id": colour, "rgb_color": list(HIGHLIGHT), "brightness": 255,
-                                                "transition": 0}, blocking=True)
+                await self._do("light", "turn_on", {"entity_id": colour, "rgb_color": list(HIGHLIGHT),
+                                                    "brightness": 255, "transition": 0})
             if white:
-                await call("light", "turn_on", {"entity_id": white, "brightness": 255, "transition": 0}, blocking=True)
-            await asyncio.sleep(IDENTIFY_FOR)
+                await self._do("light", "turn_on", {"entity_id": white, "brightness": 255, "transition": 0})
+            self.identify_until = max(self.identify_until, time.monotonic() + IDENTIFY_FOR)
+            while self._highlighting():
+                await asyncio.sleep(1 / FPS)
         finally:
-            await call("scene", "turn_on", {"entity_id": f"scene.{scene}"}, blocking=True)
+            await asyncio.wait({self._put_back()})
 
     def update(self, zones, cols, rows, brightness, live) -> None:  # noqa: ANN001
-        if self._flash and not self._flash.done():
+        if self._flashing:
             return  # sync starts from what the lights were doing before the flash
         now = time.monotonic()
         if not live:
@@ -177,13 +233,16 @@ class LightOutput(OutputBase):
                 self._active = False
                 self._last_sent = None
                 if self.restore:
-                    self._call("scene", "turn_on", {"entity_id": f"scene.{self._scene}"})
+                    self._put_back()
+            return
+        if self._back and not self._back.done():
             return
         self._last_live = now
         if not self._active:
             self._active = True
-            if self.restore:
+            if self.restore and now >= self._settled:
                 self._call("scene", "create", {"scene_id": self._scene, "snapshot_entities": self.entity_ids})
+            self._settled = 0.0
         pulse = self.pulse(now)
         if pulse and self._highlighted:
             return
@@ -216,8 +275,10 @@ class LightOutput(OutputBase):
         if white:  # lights without colour follow the screen's brightness only
             self._call("light", "turn_on", {"entity_id": white, "brightness": bri, "transition": self.transition})
 
-    async def stop(self) -> None:
+    async def _release(self) -> None:
         self._last_sent = None
         if self._active and self.restore:
-            await self.hass.services.async_call("scene", "turn_on", {"entity_id": f"scene.{self._scene}"})
+            self._put_back()
         self._active = False
+        if self._back:
+            await asyncio.wait({self._back})
