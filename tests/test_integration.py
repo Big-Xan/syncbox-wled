@@ -5,6 +5,7 @@ Run with pytest-homeassistant-custom-component on Python 3.13+.
 import asyncio
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -27,6 +28,18 @@ LAYOUT = {"start_corner": "front_right", "direction": "toward_front",
 @pytest.fixture(autouse=True)
 def auto_enable(enable_custom_integrations, socket_enabled):  # noqa: ANN001
     yield
+
+
+@pytest.fixture(autouse=True)
+def receive_on_this_computer_only(monkeypatch, socket_enabled):  # noqa: ANN001
+    """Never listen on the network: a real sync box nearby would feed its frames into the tests."""
+    from custom_components.syncbox_wled import engine
+
+    class LoopbackSocket(socket.socket):
+        def bind(self, address):
+            super().bind(("127.0.0.1", address[1]))
+
+    monkeypatch.setattr(engine, "socket", SimpleNamespace(**{**vars(socket), "socket": LoopbackSocket}))
 
 
 def _uid_entity(hass, domain, uid):
@@ -275,6 +288,14 @@ async def test_twinkly_output_added_from_card(hass, hass_ws_client):
     await ws.send_json({"id": 2, "type": "syncbox_wled/room/get"})
     item = (await ws.receive_json())["result"]["outputs"][0]
     assert item["type"] == "twinkly" and item["suggest"][0]["kind"] == "point"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_receiver_is_not_reachable_from_the_network(hass):
+    entry = MockConfigEntry(domain=DOMAIN, version=2, unique_id=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.runtime_data._rx_transport.get_extra_info("sockname")[0] == "127.0.0.1"
     await hass.config_entries.async_unload(entry.entry_id)
 
 
