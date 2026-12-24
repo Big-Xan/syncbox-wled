@@ -287,7 +287,7 @@ test("Keep marks only what was tried as saved", async () => {
     const {c, fields} = liveCard();
     c._hass = {callWS: async m => {
       if (!m.type.endsWith("/trial")) return {token:"t", seconds:30, mode:"live"};
-      if (keepFails) throw {code:"home_assistant_error", message:"could not save"};
+      if (keepFails) throw {code:"not_saved", message:"could not save"};
       return {layouts:[], tags:{}, backups:[], revision:"p2", live_revision:"l2"};
     }};
     await c._save(null, true);

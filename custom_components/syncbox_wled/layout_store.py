@@ -23,16 +23,32 @@ KEEP_PREVIOUS = 5
 READ_BACK_DELAYS = (0, 0.2, 1)  # s before each attempt to check a write
 
 
-class LayoutStorageError(HomeAssistantError):
-    """The change did not reach storage. Nothing else has been touched."""
+class LayoutStoreError(HomeAssistantError):
+    """Every subclass tells the card, through its code, what is certain about the change."""
+
+    code = "not_saved"
 
 
-class LayoutUnconfirmedError(HomeAssistantError):
+class LayoutStorageError(LayoutStoreError):
+    """This change did not reach storage. Nothing else has been touched."""
+
+
+class LayoutLostError(LayoutStorageError):
+    """Nor did the one before it, which nobody could check at the time."""
+
+    code = "lost"
+
+
+class LayoutUnconfirmedError(LayoutStoreError):
     """The change was handed to storage, and nobody could check whether it arrived."""
 
+    code = "unconfirmed"
 
-class LayoutDamagedError(HomeAssistantError):
-    """The layouts are gone or unusable. Only the user can decide what replaces them."""
+
+class LayoutDamagedError(LayoutStoreError):
+    """The stored layouts can't be used as they are. Only the user can decide what happens to them."""
+
+    code = "damaged"
 
 
 def _store(hass, entry_id: str) -> Store:
@@ -44,24 +60,39 @@ def _marker(hass, entry_id: str) -> Store:
     return Store(hass, 1, f"{DOMAIN}.rooms_moved.{entry_id}")
 
 
-def _combined(hass) -> set[str]:
-    """Entries whose combined file and marker were seen since Home Assistant started."""
-    return hass.data.setdefault((DOMAIN, "combined"), set())
+def _notes(hass, entry_id: str) -> dict:
+    """What was learned since Home Assistant started.
+
+    combined: the combined file was seen. marked: so was its marker. pending: the write that could not be checked.
+    """
+    return hass.data.setdefault((DOMAIN, "files"), {}).setdefault(
+        entry_id, {"combined": False, "marked": False, "pending": None})
+
+
+def is_pending(hass, entry_id: str, state: dict) -> bool:
+    """Whether this is the change that could not be checked when it was made."""
+    pending = _notes(hass, entry_id)["pending"]
+    return pending is not None and state.get("write") == pending
+
+
+def settled(hass, entry_id: str) -> None:
+    """The lights use what is stored."""
+    _notes(hass, entry_id)["pending"] = None
 
 
 async def _mark_combined(hass, entry_id: str) -> None:
-    if entry_id in _combined(hass):
+    notes = _notes(hass, entry_id)
+    notes["combined"] = True
+    if notes["marked"]:
         return
-    _combined(hass).add(entry_id)
     try:
-        if not await _marker(hass, entry_id).async_load():
+        if await _marker(hass, entry_id).async_load() is None:
             await _marker(hass, entry_id).async_save({"moved": True})
-    except Exception:  # noqa: BLE001 - the layouts themselves are safe; the next start tries again
+            if await _marker(hass, entry_id).async_load() is None:
+                raise OSError("the marker was not stored")
+        notes["marked"] = True
+    except Exception:  # noqa: BLE001 - the layouts themselves are safe; the next read or write tries again
         _LOGGER.warning("Could not note that the layouts of %s have moved", entry_id, exc_info=True)
-
-
-async def _is_combined(hass, entry_id: str) -> bool:
-    return entry_id in _combined(hass) or await _marker(hass, entry_id).async_load() is not None
 
 
 def _damaged(entry_id: str, problem: str) -> LayoutDamagedError:
@@ -71,7 +102,9 @@ def _damaged(entry_id: str, problem: str) -> LayoutDamagedError:
 
 
 def _is_room(room) -> bool:
-    return isinstance(room, dict) and isinstance(room.get("objects"), list) and all(isinstance(o, dict) for o in room["objects"])
+    return (isinstance(room, dict) and isinstance(room.get("objects"), list)
+            and all(isinstance(o, dict) and isinstance(o.get("output"), str) and o.get("kind") in ("point", "path")
+                    for o in room["objects"]))
 
 
 def _is_state(state) -> bool:
@@ -89,24 +122,30 @@ def _is_state(state) -> bool:
 
 async def async_load_state(hass, entry_id: str) -> dict:
     """{live, live_version, presets, library_version, backups: [{id, saved, room}]}, newest backup first."""
+    notes, old = _notes(hass, entry_id), None
     try:
         state = await _store(hass, entry_id).async_load()
-        combined = state is not None or await _is_combined(hass, entry_id)
+        if state is None and not notes["combined"] and await _marker(hass, entry_id).async_load() is None:
+            # Up to 0.6.4b8 the room and the presets had a file each. They are read but never changed,
+            # so an older version of the integration still finds them.
+            old = (await Store(hass, 1, f"{DOMAIN}.room.{entry_id}").async_load(),
+                   await Store(hass, 1, f"{DOMAIN}.layouts.{entry_id}").async_load() or {})
     except Exception as err:
         raise LayoutStorageError("Home Assistant could not read the saved layouts. Nothing was changed. Check its log.") from err
-    if combined:
-        # Also None when Home Assistant found invalid JSON: it renames that file and carries on without it.
-        if state is None:
-            raise _damaged(entry_id, "missing")
-        if not _is_state(state):
-            raise _damaged(entry_id, "damaged")
-        await _mark_combined(hass, entry_id)
-        return state
-    # Up to 0.6.4b8 the room and the presets had a file each. They are read but never changed,
-    # so an older version of the integration still finds them.
-    live = await Store(hass, 1, f"{DOMAIN}.room.{entry_id}").async_load()
-    presets = await Store(hass, 1, f"{DOMAIN}.layouts.{entry_id}").async_load() or {}
-    return _from_legacy(live, presets)
+    if old:
+        if notes["pending"]:
+            # The very first write could not be checked, and is not there. At most that one change is gone. Say so
+            # once, instead of quietly going on with the older files.
+            notes["pending"] = None
+            raise LayoutLostError("Your last change was not saved. The layouts from before it are unchanged. Try again.")
+        return _from_legacy(*old)
+    # Also None when Home Assistant found invalid JSON: it renames that file and carries on without it.
+    if state is None:
+        raise _damaged(entry_id, "missing")
+    if not _is_state(state):
+        raise _damaged(entry_id, "damaged")
+    await _mark_combined(hass, entry_id)
+    return state
 
 
 def _from_legacy(live: dict | None, presets: dict) -> dict:
@@ -142,8 +181,9 @@ async def async_save_state(hass, entry_id: str, state: dict) -> None:
         except Exception as err:  # noqa: BLE001
             problem = err
     else:
+        _notes(hass, entry_id)["pending"] = state["write"]
         raise LayoutUnconfirmedError("Home Assistant could not check whether the change was saved. See its log.") from problem
-    if stored is None and entry_id in _combined(hass):
+    if stored is None and _notes(hass, entry_id)["combined"]:
         raise _damaged(entry_id, "missing") from problem
     if not isinstance(stored, dict) or stored.get("write") != state["write"]:
         raise LayoutStorageError("Home Assistant could not save the change. Check its free disk space and log.") from problem

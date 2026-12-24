@@ -42,6 +42,14 @@ The connection dropped, or the layout file could not be read back, so the change
 card looks up what is stored and tells you whether it changed. Your drawing stays on screen. If the live layout did
 change, the lights switch to it the next time a card or the device selector reads the file.
 
+“Your last change was not saved” means that it turned out to be lost. The layouts from before it are unchanged.
+
+## “The layout file was changed outside this integration” or “its Hue area has changed since”
+
+The file no longer matches what your lights use, for example after it was edited or restored while Home Assistant was
+running. The lights keep their layout and nothing can be saved. Reload the box's entry under **Settings → Devices &
+services** to use the file.
+
 ## “The saved layouts of this box are missing” or “damaged”
 
 The integration stops saving instead of falling back to older layouts. If Home Assistant found invalid JSON, it kept

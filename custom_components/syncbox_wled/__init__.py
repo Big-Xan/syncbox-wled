@@ -27,7 +27,7 @@ from .hue_output import HueOutput
 from .layout import LoopLayout, Mapper
 from .outputs import LightOutput, WledOutput
 from .regions import SegmentMapper, parse_segments
-from .layout_store import LayoutDamagedError, LayoutStorageError, async_load_state
+from .layout_store import LayoutStorageError, LayoutStoreError, async_load_state, settled
 from .repairs import clear_suggestion, update_suggestion
 from .room import _layout_lock, apply_room, async_setup_room_api, show_state
 
@@ -125,12 +125,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: SyncBoxConfigEntry) -> b
     async with _layout_lock(hass, entry.entry_id):  # a save may still be finishing during a reload
         try:
             state = await async_load_state(hass, entry.entry_id)
-        except (LayoutDamagedError, LayoutStorageError) as err:
+        except LayoutStoreError as err:
             for out in engine.outputs:
                 out.close()
             retry = isinstance(err, LayoutStorageError)  # a damaged file needs the user first
             raise (ConfigEntryNotReady if retry else ConfigEntryError)(str(err)) from err
         engine.room = state["live"]
+        settled(hass, entry.entry_id)
         show_state(engine, state)
         apply_room(engine, engine.room)
         entry.runtime_data = engine

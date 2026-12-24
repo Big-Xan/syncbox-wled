@@ -5,6 +5,7 @@ import asyncio
 import functools
 import logging
 import time
+from contextlib import contextmanager
 from uuid import uuid4
 from datetime import timedelta
 from pathlib import Path
@@ -23,8 +24,8 @@ from homeassistant.helpers.event import async_track_time_interval
 
 from .discovery import wled_names
 from .layout_store import (
-    BACKUP_TITLES, PREVIOUS_TITLE, LayoutUnconfirmedError, async_load_state, async_save_state, describe, new_version,
-    replace_live, same_plan,
+    BACKUP_TITLES, PREVIOUS_TITLE, LayoutDamagedError, LayoutStoreError, async_load_state, async_save_state, describe,
+    is_pending, new_version, replace_live, same_plan, settled,
 )
 from .regions import LayoutError, parse_segments, region_cells
 from .roommap import segment_plan, strip_sources, validate_plan, ring_source
@@ -51,38 +52,66 @@ def _layout_lock(hass, entry_id: str) -> asyncio.Lock:
     return hass.data.setdefault((DOMAIN, "layouts", entry_id), asyncio.Lock())
 
 
-def _tells_unconfirmed(handler):
-    """Give an unknown outcome its own code: the card must not present it as a failure."""
+def _tells_outcome(handler):
+    """Give every storage problem its own code, so the card knows what is certain and what is not."""
     @functools.wraps(handler)
     async def handle(hass, connection, msg):
         try:
             await handler(hass, connection, msg)
-        except LayoutUnconfirmedError as err:
-            connection.send_error(msg["id"], "unconfirmed", str(err))
+        except LayoutStoreError as err:
+            connection.send_error(msg["id"], err.code, str(err))
     return handle
 
 
-async def load_and_settle(hass, entry) -> dict:
-    """Called with the entry lock. Read what is stored, and make sure that is also what the lights use.
+@contextmanager
+def _already_stored(step: str):
+    """A change that is stored has been made. Trouble in what follows is logged, never reported as a failed change."""
+    try:
+        yield
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("The layout is stored, but %s failed", step)
 
-    They differ after a change that was written but could not be checked. What is stored wins, as it would after
-    a restart. Without this, a card would show one plan, under its version, while another one runs.
+
+async def _run_stored(engine, state: dict) -> None:
+    """Called with the entry lock, once ``state`` is known to be stored and its area was checked."""
+    live = state["live"]
+    if sid := live.get("area_ref"):
+        with _already_stored("switching the Hue area"):
+            await engine.select_area(sid)
+    engine.room = live
+    with _already_stored("placing the lights"):
+        apply_room(engine, live)
+    show_state(engine, state)
+    with _already_stored("telling the entities"):
+        engine._on_status()
+
+
+async def load_and_settle(hass, entry) -> dict:
+    """Called with the entry lock. Read what is stored, which must be what the lights use.
+
+    The one difference that is resolved here is a change of our own that was written but could not be checked: it
+    is finished now, as a restart would do. Any other difference came from outside. Reading must not act on that,
+    so it is refused, and the lights and the announced versions stay as they are.
     """
     engine = entry.runtime_data
     state = await async_load_state(hass, entry.entry_id)
-    live = state["live"]
-    settle = live != (engine.trial["previous"] if engine.trial else engine.room)
-    if settle:
+    live, running = state["live"], engine.trial["previous"] if engine.trial else engine.room
+    if live != running:
+        # A trial can only start on a settled layout, so all that can differ during one is a preset's name.
+        if not is_pending(hass, entry.entry_id, state) or (engine.trial and not same_plan(live, running)):
+            raise LayoutDamagedError("The layout file was changed outside this integration. Your lights keep their current "
+                                     "layout. To use the file, reload this box under Settings > Devices & services.")
         if engine.trial:
-            engine.trial["previous"] = live  # used when the trial ends
+            engine.trial["previous"] = live
         else:
-            if (sid := live.get("area_ref")) in engine.presets:
-                await engine.select_area(sid)
-            engine.room = live
-            apply_room(engine, live)
+            try:
+                bind_area(engine, dict(live))  # as strict as applying it now, and nothing has changed yet
+            except ValueError as err:
+                raise LayoutDamagedError("Your last change was saved, but its Hue area has changed since. Your lights keep their "
+                                         "current layout. Reload this box under Settings > Devices & services.") from err
+            await _run_stored(engine, state)
+    settled(hass, entry.entry_id)
     show_state(engine, state)
-    if settle:
-        engine._on_status()
     return state
 
 
@@ -162,7 +191,7 @@ async def _register_card(hass: HomeAssistant) -> None:
     lovelace = hass.data.get("lovelace")
     resources = (lovelace.get("resources") if isinstance(lovelace, dict)
                  else getattr(lovelace, "resources", None))
-    url = f"{CARD_URL}?v=0.6.4b10"
+    url = f"{CARD_URL}?v=0.6.4b11"
     try:
         if resources is not None:
             if hasattr(resources, "async_get_info"):
@@ -273,6 +302,7 @@ async def _describe_outputs(hass: HomeAssistant, entry, room: dict) -> list[dict
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/room/get", vol.Optional("entry_id"): str})
 @websocket_api.async_response
+@_tells_outcome
 async def ws_get(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
     entry = _entry(hass, msg.get("entry_id"))
     if entry is None:
@@ -450,7 +480,7 @@ _ROOM = vol.Schema({
 })
 @websocket_api.require_admin
 @websocket_api.async_response
-@_tells_unconfirmed
+@_tells_outcome
 async def ws_layout(hass, connection, msg) -> None:
     """Read a draft, or remove a named copy. Never apply either operation to the lights."""
     entry = _entry(hass, msg["entry_id"])
@@ -501,7 +531,7 @@ async def ws_layout(hass, connection, msg) -> None:
                                   vol.Required("room"): dict})
 @websocket_api.require_admin
 @websocket_api.async_response
-@_tells_unconfirmed
+@_tells_outcome
 async def ws_save(hass: HomeAssistant, connection, msg: dict) -> None:  # noqa: ANN001
     replacing = "replace_name" in msg
     if (("trial_mode" in msg and (not msg.get("trial") or not msg.get("entry_id")))
@@ -691,7 +721,8 @@ async def _save_presets(hass, entry, state, changed=None):
     if renounce:
         (engine.trial["previous"] if engine.trial else engine.room).pop("active_copy", None)
     show_state(engine, state)
-    engine._on_status()
+    with _already_stored("telling the entities"):
+        engine._on_status()
 
 
 def bind_area(engine, room):
@@ -719,12 +750,7 @@ async def commit_room(hass, entry, room, state):
             pass  # its area is gone; keep the plan as it was
     replace_live(state, room, previous)
     await async_save_state(hass, entry.entry_id, state)
-    if sid := room.get("area_ref"):
-        await engine.select_area(sid)
-    engine.room = room
-    apply_room(engine, room)
-    show_state(engine, state)
-    engine._on_status()
+    await _run_stored(engine, state)
 
 
 async def finish_trial(hass, entry, token, keep):
@@ -762,10 +788,13 @@ async def finish_trial(hass, entry, token, keep):
 })
 @websocket_api.require_admin
 @websocket_api.async_response
-@_tells_unconfirmed
+@_tells_outcome
 async def ws_trial(hass, connection, msg):
     entry = _entry(hass, msg["entry_id"])
-    if not entry or not (result := await finish_trial(hass, entry, msg["token"], msg["keep"])):
+    if entry is None:
+        connection.send_error(msg["id"], "not_found", "Box unavailable.")
+        return
+    if not (result := await finish_trial(hass, entry, msg["token"], msg["keep"])):
         connection.send_error(msg["id"], "expired", "The trial has ended.")
         return
     connection.send_result(msg["id"], result if msg["keep"] else None)

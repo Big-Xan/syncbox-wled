@@ -346,7 +346,9 @@ const BACKUP = "@backup:"+"-".repeat(48)+":";
 
 // Answers that say for certain that nothing was changed. After any other error the change may still have been made.
 const REFUSALS = new Set(["invalid","invalid_format","not_found","unauthorized","outdated","changed","live_changed","busy","area",
-  "no_frames","sync_off","expired","home_assistant_error"]);
+  "no_frames","sync_off","expired","not_saved","lost","damaged","unknown_command"]);
+// Of those, the ones that also confirm that a trial has ended and the previous plan is back.
+const RESTORED = new Set(["expired","not_saved","lost","damaged"]);
 
 class SyncBoxRoomCard extends HTMLElement {
   setConfig(config) {
@@ -490,11 +492,11 @@ class SyncBoxRoomCard extends HTMLElement {
   /** No clear answer to a change: look at what is stored now. The versions this drawing is based on stay as they
       are, so it still can't replace anything unseen. Returns nothing when the card has moved on. */
   async _unclear(request, what, key, before) {
-    let now;
+    let now, known;
     try { now=await this._hass.callWS({type:"syncbox_wled/room/layout",entry_id:this._entryId,name:"",action:"preview"}); }
-    catch { /* still no answer */ }
+    catch(err) { if(["lost","damaged"].includes(err.code)) known=err.message; }
     if(request!==this._request) return;
-    if(!now) return `Home Assistant didn’t confirm this, so it’s unclear whether ${what} changed. Reload the page before you change anything else.`;
+    if(!now) return known || `Home Assistant didn’t confirm this, so it’s unclear whether ${what} changed. Reload the page before you change anything else.`;
     this._readLists(now);
     this._layoutOptions();
     const have=what==="your presets"?"have":"has";
@@ -1337,8 +1339,9 @@ class SyncBoxRoomCard extends HTMLElement {
       if(request!==this._request) return;
       this._trial=null;
       this._showTrial(0);
-      if(REFUSALS.has(err.code))  // the integration ended the trial and put the previous plan back
-        msg(keep ? "Not kept, and the previous plan is back. Your drawing is still here. "+(err.message||err) : err.message||String(err));
+      if(REFUSALS.has(err.code)) msg(!keep ? err.message||String(err) :
+        (RESTORED.has(err.code) ? "Not kept, and the previous plan is back." : "Not kept. The previous plan returns when the 30 seconds are over.")+
+        " Your drawing is still here. "+(err.message||err));
       else if(!keep) msg("Home Assistant didn’t confirm this. The previous plan returns within 30 seconds of the start of the trial.");
       else {
         const text=await this._unclear(request,"the live layout","live_revision",this._trialLive);

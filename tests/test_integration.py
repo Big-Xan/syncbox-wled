@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import socket
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,7 +15,9 @@ import pytest
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant import config_entries  # noqa: E402
+from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
+from homeassistant.exceptions import HomeAssistantError  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service  # noqa: E402
 
@@ -944,13 +946,20 @@ def test_wled_live_side_calibration():
     assert render(105) == mapper.render.return_value
 
 
-@pytest.fixture
-async def room_box(hass, hass_ws_client):
-    """One box with a lamp, plus a websocket helper that returns the whole reply."""
+LAMP = {"data": {"entity_id": ["light.one"], "region": "all"}, "subentry_type": "light", "title": "Lamp", "unique_id": None}
+
+
+def _hue(name):
+    data = {"hue_host": "192.0.2.20", "hue_app_key": "k", "hue_client_key": "00" * 16, "hue_entertainment_config": f"cfg-{name}"}
+    return {"data": {**data, "preset": {}}, "subentry_type": "hue", "title": f"Hue {name}", "unique_id": None}
+
+
+@asynccontextmanager
+async def _box(hass, hass_ws_client, *subentries):
+    """One box, plus a websocket helper that returns the whole reply."""
     for domain, service in (("scene", "create"), ("scene", "turn_on"), ("light", "turn_on")):
         async_mock_service(hass, domain, service)
-    entry = MockConfigEntry(domain=DOMAIN, version=2, data={}, subentries_data=[
-        {"data": {"entity_id": ["light.one"], "region": "all"}, "subentry_type": "light", "title": "Lamp", "unique_id": None}])
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data={}, subentries_data=subentries)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -972,6 +981,22 @@ async def room_box(hass, hass_ws_client):
 
     yield entry, send, base, plan
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.fixture
+async def room_box(hass, hass_ws_client):
+    async with _box(hass, hass_ws_client, LAMP) as box:
+        yield box
+
+
+@pytest.fixture
+async def hue_box(hass, hass_ws_client):
+    """The same box with two Hue areas. No bridge is contacted."""
+    from custom_components.syncbox_wled import room
+    from custom_components.syncbox_wled.hue_output import HueOutput
+    with patch.object(room, "_describe_outputs", return_value=[]), patch.object(HueOutput, "update"):
+        async with _box(hass, hass_ws_client, LAMP, _hue("A"), _hue("B")) as box:
+            yield box
 
 
 def _state(hass_storage, entry):
@@ -1096,7 +1121,6 @@ async def test_upgrade_keeps_a_preset_called_like_a_backup(hass, hass_storage, r
 
 
 async def test_replaced_live_layouts_stay_recoverable(hass, room_box):
-    from homeassistant.exceptions import HomeAssistantError
     from custom_components.syncbox_wled.layout_store import KEEP_PREVIOUS
     entry, send, base, plan = room_box
 
@@ -1144,7 +1168,6 @@ async def test_replaced_live_layouts_stay_recoverable(hass, room_box):
 
 @pytest.mark.parametrize("failure", ["swallowed", "raised", "read_only"])
 async def test_failed_writes_change_nothing(hass, hass_storage, room_box, failure):
-    from homeassistant.exceptions import HomeAssistantError
     from homeassistant.helpers.storage import Store
     from homeassistant.util.file import WriteError
     entry, send, _, plan = room_box
@@ -1173,6 +1196,7 @@ async def test_failed_writes_change_nothing(hass, hass_storage, room_box, failur
                    await send("layout", name="Movie", action="tags", tags=["x"]),
                    await send("layout", name="Movie", action="delete")]
         assert ["could not save" in r["error"]["message"] for r in replies] == [True] * 6
+        assert {r["error"]["code"] for r in replies} == {"not_saved"}
         with pytest.raises(HomeAssistantError):
             await _choose(hass, entry, "Movie · CUSTOM")
     assert json.dumps(_state(hass_storage, entry)) == stored
@@ -1347,8 +1371,8 @@ async def test_state_on_real_files(hass, tmp_path, monkeypatch):
     combined.write_text(good[:40], encoding="utf-8")
     rename = os.rename
     monkeypatch.setattr(os, "rename", lambda a, b: rename(a, folder / Path(b).name.replace(":", "-")))  # for Windows
-    for key in (real.STORAGE_MANAGER, (DOMAIN, "combined")):
-        hass.data.pop(key, None)
+    hass.data.pop(real.STORAGE_MANAGER, None)
+    _forget_session(hass)
     for _ in range(2):
         with pytest.raises(LayoutDamagedError):
             await async_load_state(hass, "box")
@@ -1356,6 +1380,12 @@ async def test_state_on_real_files(hass, tmp_path, monkeypatch):
     assert legacy.read_text(encoding="utf-8") == text
     combined.write_text(good, encoding="utf-8")
     assert await async_load_state(hass, "box") == state
+
+
+def _forget_session(hass):
+    """What a restart does to the notes kept in memory."""
+    for key in ("combined", "files"):
+        hass.data.pop((DOMAIN, key), None)
 
 
 def _combined(entry):
@@ -1462,7 +1492,6 @@ _DAMAGE = {
 @pytest.mark.parametrize("damage", _DAMAGE)
 @pytest.mark.parametrize("restart", [False, True])
 async def test_lost_or_damaged_layouts_never_revive_old_ones(hass, hass_storage, room_box, damage, restart):
-    from homeassistant.config_entries import ConfigEntryState
     entry, send, base, plan = room_box
     old = {f"{DOMAIN}.room.{entry.entry_id}": plan(7), f"{DOMAIN}.layouts.{entry.entry_id}": {"Old": plan(7)}}
     for key, data in old.items():
@@ -1480,7 +1509,7 @@ async def test_lost_or_damaged_layouts_never_revive_old_ones(hass, hass_storage,
         hass_storage[_combined(entry)] = {**good, "data": {**keep, **change}}
     left = json.dumps(hass_storage.get(_combined(entry)))
     if restart:
-        hass.data.pop((DOMAIN, "combined"), None)
+        _forget_session(hass)
         await hass.config_entries.async_reload(entry.entry_id)
         assert entry.state is ConfigEntryState.SETUP_ERROR and "backup" in entry.reason
     else:
@@ -1497,7 +1526,6 @@ async def test_lost_or_damaged_layouts_never_revive_old_ones(hass, hass_storage,
 
 
 async def test_unreadable_layouts_at_startup_are_retried(hass, room_box):
-    from homeassistant.config_entries import ConfigEntryState
     entry, send, _, plan = room_box
     await send("save", room=plan(2))
     with _unreadable_after_write(entry, 99):
@@ -1530,3 +1558,241 @@ async def test_unusable_old_layout_is_never_written(hass, hass_storage, room_box
     assert "earlier version" in (await send("save", room=plan(1)))["error"]["message"]
     assert _combined(entry) not in hass_storage and entry.runtime_data.room["objects"] == []
     assert (await send("get"))["success"]
+
+
+def _running(engine):
+    """Everything that decides what the lights do, and the versions announced for it."""
+    lamp = engine.outputs[0]
+    return (json.dumps(engine.room), engine.area, lamp.idle, lamp.placed, lamp.room, engine.revision, engine.live_revision)
+
+
+async def _apply_unconfirmed(entry, send, room):
+    with _unreadable_after_write(entry, 3):
+        assert (await send("save", room=room))["error"]["code"] == "unconfirmed"
+
+
+async def test_unconfirmed_area_change_is_finished(hue_box):
+    entry, send, _, plan = hue_box
+    engine = entry.runtime_data
+    a, b = engine.presets
+    await send("save", room={**plan(1), "area_ref": a})
+    await _apply_unconfirmed(entry, send, {**plan(2), "area_ref": b})
+    assert engine.area == a and _x(engine.room) == [1]
+    assert (await send("get"))["result"]["room"]["area_ref"] == b
+    assert engine.area == b and _x(engine.room) == [2]
+
+
+@pytest.mark.parametrize("gone", ["replaced", "removed"])
+async def test_unconfirmed_change_never_targets_another_area(hue_box, gone):
+    entry, send, _, plan = hue_box
+    engine = entry.runtime_data
+    a, b = engine.presets
+    await send("save", room={**plan(1), "area_ref": a})
+    await _apply_unconfirmed(entry, send, {**plan(2), "area_ref": b})
+    before, output, preset = _running(engine), engine.output(b), engine.presets[b]
+    if gone == "replaced":
+        output.config_id = "cfg-new"
+    else:
+        engine.outputs.remove(output)
+        del engine.presets[b]
+    for reply in [await send("get"), await send("save", room=plan(3)), await send("layout", action="preview")]:
+        assert reply["error"]["code"] == "damaged" and "Hue area" in reply["error"]["message"]
+    assert _running(engine) == before
+    # Nothing was given up: with the area back, the change is finished after all.
+    if gone == "replaced":
+        output.config_id = "cfg-B"
+    else:
+        engine.outputs.append(output)
+        engine.presets[b] = preset
+    assert (await send("get"))["success"] and engine.area == b and _x(engine.room) == [2]
+
+
+@pytest.mark.parametrize("change", ["object", "drawing", "drawing_and_version", "area"])
+@pytest.mark.parametrize("trial", [False, True])
+async def test_reading_never_applies_an_unexplained_change(hass, hass_storage, hue_box, change, trial):
+    """Only a change this integration is waiting for may reach the lights without a restart."""
+    entry, send, _, plan = hue_box
+    engine = entry.runtime_data
+    a, b = engine.presets
+    await send("save", room={**plan(1), "area_ref": a, "pause_unplaced": True})
+    await send("save", room=plan(5), as_name="Movie")
+    before = _running(engine)
+    if trial:
+        token = (await send("save", room={**plan(4), "area_ref": a}, trial=True, trial_mode="rainbow"))["result"]["token"]
+    file = hass_storage[_combined(entry)]
+    file["data"] = data = json.loads(json.dumps(file["data"]))
+    if change == "object":
+        data["live"]["objects"] = [{}]
+    elif change == "area":
+        data["live"].update(area_ref=b, area_config="cfg-B")
+    else:
+        data["live"]["objects"][0].update(x=9, cells=[9])
+    if change == "drawing_and_version":
+        data.update(live_version="other", write="other")
+    stored = json.dumps(file)
+    replies = [await send("get"), await send("layout", name="Movie", action="delete")]
+    if trial:
+        replies.append(await send("trial", token=token, keep=True))
+    else:
+        replies.append(await send("save", room=plan(6)))
+        with pytest.raises(HomeAssistantError):
+            await _choose(hass, entry, "Hue B")
+    assert [r["error"]["code"] for r in replies] == ["damaged"] * 3
+    assert _running(engine) == before and json.dumps(hass_storage[_combined(entry)]) == stored and not engine.trial
+    # A reload is the user's way to accept the file, unless it can't be used.
+    await hass.config_entries.async_reload(entry.entry_id)
+    if change == "object":
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+    else:
+        assert entry.runtime_data.room == data["live"] and (await send("get"))["success"]
+
+
+async def test_unconfirmed_delete_during_a_trial(room_box):
+    entry, send, _, plan = room_box
+    engine = entry.runtime_data
+    await send("save", room=plan(1), as_name="Movie")
+    await send("save", room=plan(1), source_name="Movie")
+    trial = (await send("save", room=plan(2), trial=True, trial_mode="rainbow"))["result"]
+    with _unreadable_after_write(entry, 3):
+        assert (await send("layout", name="Movie", action="delete"))["error"]["code"] == "unconfirmed"
+    assert (await send("get"))["result"]["layouts"] == [] and engine.trial and _x(engine.room) == [2]
+    assert (await send("trial", token=trial["token"], keep=False))["success"]
+    assert _x(engine.room) == [1] and "active_copy" not in engine.room
+
+
+@pytest.mark.parametrize("action", ["apply", "keep", "overwrite", "delete", "select"])
+async def test_a_stored_change_is_never_reported_as_failed(hass, hass_storage, room_box, action):
+    entry, send, _, plan = room_box
+    await send("save", room=plan(5), as_name="Movie")
+    await send("save", room=plan(1))
+    engine = entry.runtime_data
+
+    def broken():
+        raise HomeAssistantError("a listener failed")
+
+    with patch.object(engine, "_on_status", broken):
+        if action == "select":
+            await _choose(hass, entry, "Movie · CUSTOM")
+        else:
+            assert (await _change(send, plan, action))["success"]
+    stored = _state(hass_storage, entry)
+    assert engine.room == stored["live"] and not engine.trial
+    assert _x(engine.room) == {"apply": [2], "keep": [2], "select": [5]}.get(action, [1])
+    assert (engine.revision, engine.live_revision) == (stored["library_version"], stored["live_version"])
+
+
+async def test_restore_survives_a_failing_listener(room_box):
+    entry, send, _, plan = room_box
+    await send("save", room=plan(1))
+    trial = (await send("save", room=plan(2), trial=True, trial_mode="rainbow"))["result"]
+    with patch.object(entry.runtime_data, "_on_status", side_effect=HomeAssistantError("a listener failed")):
+        assert (await send("trial", token=trial["token"], keep=False))["success"]
+    assert _x(entry.runtime_data.room) == [1]
+
+
+def _old_files(hass_storage, entry, live, presets):
+    old = {f"{DOMAIN}.room.{entry.entry_id}": live, f"{DOMAIN}.layouts.{entry.entry_id}": presets}
+    for key, data in old.items():
+        hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": data}
+    return json.dumps([hass_storage[k] for k in old]), lambda: json.dumps([hass_storage[k] for k in old])
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_losing_the_first_write_is_never_silent(hass, hass_storage, room_box, restart):
+    entry, send, _, plan = room_box
+    before, now = _old_files(hass_storage, entry, plan(7), {"Old": plan(7)})
+    await hass.config_entries.async_reload(entry.entry_id)
+    await _apply_unconfirmed(entry, send, plan(2))
+    del hass_storage[_combined(entry)]
+    if restart:
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    # One clear notice. Only that first change can be gone, so the older layouts are the right ones to go on with.
+    if not restart:
+        lost = await send("save", room=plan(3))
+        assert lost["error"]["code"] == "lost" and "last change" in lost["error"]["message"]
+        assert _combined(entry) not in hass_storage
+    else:
+        assert entry.state is ConfigEntryState.SETUP_RETRY and "last change" in entry.reason
+        await hass.config_entries.async_reload(entry.entry_id)
+    got = (await send("get"))["result"]
+    assert _x(got["room"]) == [7] and got["layouts"] == ["Old"] and now() == before
+    assert (await send("save", room=plan(3)))["success"]
+
+
+async def test_first_write_that_failed_can_be_repeated(hass, hass_storage, room_box):
+    from homeassistant.helpers.storage import Store
+    entry, send, _, plan = room_box
+    before, now = _old_files(hass_storage, entry, plan(7), {"Old": plan(7)})
+    await hass.config_entries.async_reload(entry.entry_id)
+    write = Store._async_write_data
+
+    async def full(self, data):
+        if self.key != _combined(entry):
+            await write(self, data)
+
+    with patch.object(Store, "_async_write_data", full):
+        assert (await send("save", room=plan(2)))["error"]["code"] == "not_saved"
+    assert _x((await send("get"))["result"]["room"]) == [7] and now() == before
+    assert (await send("save", room=plan(2)))["success"]
+
+
+async def test_a_dropped_marker_is_written_later(hass, hass_storage, room_box):
+    from homeassistant.helpers.storage import Store
+    entry, send, _, plan = room_box
+    _old_files(hass_storage, entry, plan(7), {"Old": plan(7)})
+    await hass.config_entries.async_reload(entry.entry_id)
+    marker, write = f"{DOMAIN}.rooms_moved.{entry.entry_id}", Store._async_write_data
+
+    async def drop(self, data):
+        if self.key != marker:
+            await write(self, data)
+
+    with patch.object(Store, "_async_write_data", drop):
+        assert (await send("save", room=plan(2)))["success"]
+    assert marker not in hass_storage
+    assert (await send("get"))["success"] and marker in hass_storage
+    del hass_storage[_combined(entry)]
+    _forget_session(hass)
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_ERROR and "backup" in entry.reason
+
+
+@pytest.mark.parametrize("kind", ["room", "layouts", "rooms_moved"])
+async def test_old_files_that_cannot_be_read_are_retried(hass, hass_storage, room_box, kind):
+    from homeassistant.helpers.storage import Store
+    entry, send, _, plan = room_box
+    before, now = _old_files(hass_storage, entry, plan(7), {"Old": plan(7)})
+    load = Store.async_load
+
+    async def read(self):
+        if self.key == f"{DOMAIN}.{kind}.{entry.entry_id}":
+            raise OSError("read failed")
+        return await load(self)
+
+    with patch.object(Store, "async_load", read):
+        await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert _x(entry.runtime_data.room) == [7] and entry.runtime_data.layout_names == ["Old"]
+    assert now() == before and _combined(entry) not in hass_storage
+
+
+async def test_files_written_by_beta_6_are_accepted(hass, hass_storage, hue_box):
+    """The fixture was written by 0.6.4b6 itself, from invented rooms."""
+    entry, send, _, plan = hue_box
+    text = (FIX / "beta6_layouts.json").read_text(encoding="utf-8")
+    for i, sid in enumerate(entry.subentries):
+        text = text.replace(f"<output {i}>", sid)
+    old = json.loads(text)
+    before, now = _old_files(hass_storage, entry, old["room"], old["layouts"])
+    await hass.config_entries.async_reload(entry.entry_id)
+    got = (await send("get"))["result"]
+    assert got["room"] == old["room"] and got["layouts"] == [n for n in old["layouts"] if n != "Before first edit"]
+    assert (await send("save", room=plan(2)))["success"]
+    await hass.config_entries.async_reload(entry.entry_id)
+    for name in got["layouts"]:
+        opened = (await send("layout", name=name, action="preview"))["result"]["room"]
+        assert opened == old["layouts"][name]
+        assert (await send("save", room=opened))["success"]
+    assert now() == before

@@ -1,0 +1,218 @@
+{
+ "room": {
+  "width": 5.0,
+  "depth": 4.0,
+  "height": 2.6,
+  "objects": [
+   {
+    "kind": "path",
+    "id": "r",
+    "output": "<output 0>",
+    "mapping": "zones",
+    "cells": [
+     0,
+     1,
+     2
+    ],
+    "closed": true,
+    "close_led": 59,
+    "label": "Ring",
+    "ring": {
+     "wall": true,
+     "width": 1.0,
+     "depth": 1.0,
+     "locked": true,
+     "facing": 0.0,
+     "axis": "horizontal",
+     "start": 0.0,
+     "reverse": false
+    },
+    "points": [
+     {
+      "x": 2.0,
+      "y": 3.9,
+      "z": 1.5,
+      "led": 0
+     },
+     {
+      "x": 2.5,
+      "y": 3.9,
+      "z": 2.0,
+      "led": 15
+     },
+     {
+      "x": 3.0,
+      "y": 3.9,
+      "z": 1.5,
+      "led": 30
+     },
+     {
+      "x": 2.5,
+      "y": 3.9,
+      "z": 1.0,
+      "led": 45
+     }
+    ]
+   }
+  ],
+  "tags": [
+   "Film"
+  ],
+  "levels": {
+   "<output 0>": 40
+  },
+  "tv": {
+   "x": 2.5,
+   "y": 0.1,
+   "angle": 0.0,
+   "width": 1.4,
+   "bottom": 0.8
+  },
+  "viewer": {
+   "x": 2.5,
+   "y": 3.0
+  },
+  "area_ref": "<output 1>",
+  "area_config": "cfg-A",
+  "active_copy": "Kino äöü"
+ },
+ "layouts": {
+  "Empty": {
+   "width": 5.0,
+   "depth": 4.0,
+   "height": 2.6,
+   "objects": [],
+   "area_ref": "<output 1>",
+   "area_config": "cfg-A"
+  },
+  "Kino äöü": {
+   "width": 5.0,
+   "depth": 4.0,
+   "height": 2.6,
+   "objects": [
+    {
+     "kind": "path",
+     "id": "r",
+     "output": "<output 0>",
+     "mapping": "zones",
+     "cells": [
+      0,
+      1,
+      2
+     ],
+     "closed": true,
+     "close_led": 59,
+     "label": "Ring",
+     "ring": {
+      "wall": true,
+      "width": 1.0,
+      "depth": 1.0,
+      "locked": true,
+      "facing": 0.0,
+      "axis": "horizontal",
+      "start": 0.0,
+      "reverse": false
+     },
+     "points": [
+      {
+       "x": 2.0,
+       "y": 3.9,
+       "z": 1.5,
+       "led": 0
+      },
+      {
+       "x": 2.5,
+       "y": 3.9,
+       "z": 2.0,
+       "led": 15
+      },
+      {
+       "x": 3.0,
+       "y": 3.9,
+       "z": 1.5,
+       "led": 30
+      },
+      {
+       "x": 2.5,
+       "y": 3.9,
+       "z": 1.0,
+       "led": 45
+      }
+     ]
+    }
+   ],
+   "tags": [
+    "Film"
+   ],
+   "levels": {
+    "<output 0>": 40
+   },
+   "tv": {
+    "x": 2.5,
+    "y": 0.1,
+    "angle": 0.0,
+    "width": 1.4,
+    "bottom": 0.8
+   },
+   "viewer": {
+    "x": 2.5,
+    "y": 3.0
+   },
+   "area_ref": "<output 1>",
+   "area_config": "cfg-A"
+  },
+  "Party · CUSTOM": {
+   "width": 5.0,
+   "depth": 4.0,
+   "height": 2.6,
+   "objects": [
+    {
+     "kind": "point",
+     "id": "p",
+     "output": "<output 0>",
+     "x": 1.0,
+     "y": 1.5,
+     "z": 1.0,
+     "mapping": "zones",
+     "cells": [
+      0,
+      1
+     ]
+    }
+   ],
+   "walls": [
+    {
+     "x": 0.0,
+     "y": 0.0
+    },
+    {
+     "x": 5.0,
+     "y": 0.0
+    },
+    {
+     "x": 5.0,
+     "y": 4.0
+    },
+    {
+     "x": 0.0,
+     "y": 4.0
+    }
+   ],
+   "area_ref": "<output 2>",
+   "levels": {
+    "<output 0>": 70
+   },
+   "area_config": "cfg-B"
+  },
+  "Before first edit": {
+   "width": 5.0,
+   "depth": 4.0,
+   "height": 2.5,
+   "objects": [],
+   "pause_unplaced": false,
+   "preserve_segments": true,
+   "area_ref": "<output 1>",
+   "area_config": "cfg-A"
+  }
+ }
+}
