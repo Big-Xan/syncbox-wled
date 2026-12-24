@@ -141,13 +141,10 @@ balancing lights and saving a baseline.
 
 ### A note from @Big-Xan
 
-One of my favourite parts of this project is seeing a colour from the corner of the picture
-reach a light across the room. I wanted to make it easier to experiment with that moment,
-keep the settings that already work and try a new idea from a phone.
+This project does something I had hoped to do for a long time. Now that it's possible, I wanted to make it easier to experiment with layouts in real time.
 
 This contribution is a small love letter to the project. Thank you to
-[@jkomaha](https://github.com/jkomaha) for making local sync possible and to everyone
-who has shared a setup, tracked down a bug or helped another person get their lights working.
+[@jkomaha](https://github.com/jkomaha) for making local sync possible.
 
 ## Licence
 
