@@ -4,8 +4,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.exceptions import HomeAssistantError
 
 from .entity import SyncBoxEntity
-from .layout_store import async_load_state
-from .room import _layout_lock, commit_room
+from .room import _layout_lock, commit_room, load_and_settle
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -55,7 +54,7 @@ class HueArea(SyncBoxEntity, SelectEntity, RestoreEntity):
             engine = self.engine
             if engine.trial:
                 raise HomeAssistantError("Finish the layout trial first.")
-            state = await async_load_state(self.hass, self._entry.entry_id)
+            state = await load_and_settle(self.hass, self._entry)
             if option.endswith(" · CUSTOM"):
                 name = option.removesuffix(" · CUSTOM")
                 if name not in state["presets"]:

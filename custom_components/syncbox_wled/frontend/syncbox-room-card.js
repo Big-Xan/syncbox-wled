@@ -344,6 +344,10 @@ function singleColour(Z,cells,mode) {
 // Recovery copies are not presets. The key is longer than any preset name may be, so the two never mix.
 const BACKUP = "@backup:"+"-".repeat(48)+":";
 
+// Answers that say for certain that nothing was changed. After any other error the change may still have been made.
+const REFUSALS = new Set(["invalid","invalid_format","not_found","unauthorized","outdated","changed","live_changed","busy","area",
+  "no_frames","sync_off","expired","home_assistant_error"]);
+
 class SyncBoxRoomCard extends HTMLElement {
   setConfig(config) {
     const changed = this._config?.entry_id !== config?.entry_id;
@@ -421,7 +425,10 @@ class SyncBoxRoomCard extends HTMLElement {
   disconnectedCallback() { this._endDrag?.(); this._unsubscribe(); }
 
   async _init() {
+    // Every answer to an earlier request is now out of date, including its unlock.
     const request = this._request = Symbol();
+    this._saving=this._trialOn=false;
+    this._trial=this._focused=null;
     const target=this._viewEntry || this._config.entry_id;
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `<style>${CSS}</style><ha-card><div class="wrap"><div class="msg">Loading room…</div></div></ha-card>`;
@@ -436,7 +443,6 @@ class SyncBoxRoomCard extends HTMLElement {
       this._libraryRevision=res.revision;
       this._liveRevision=res.live_revision;
       this._numbers=res.numbers || {};
-      this._trial=null;
       this._identify=false;
       this._stepIndex=null;
       this._readLists(res);
@@ -479,6 +485,21 @@ class SyncBoxRoomCard extends HTMLElement {
     box.inert=busy || !!this._trialOn;
     box.ariaBusy=String(busy);
     if(!busy && !box.inert && this._focused?.isConnected && !this.shadowRoot.activeElement) this._focused.focus({preventScroll:true});
+  }
+
+  /** No clear answer to a change: look at what is stored now. The versions this drawing is based on stay as they
+      are, so it still can't replace anything unseen. Returns nothing when the card has moved on. */
+  async _unclear(request, what, key, before) {
+    let now;
+    try { now=await this._hass.callWS({type:"syncbox_wled/room/layout",entry_id:this._entryId,name:"",action:"preview"}); }
+    catch { /* still no answer */ }
+    if(request!==this._request) return;
+    if(!now) return `Home Assistant didn’t confirm this, so it’s unclear whether ${what} changed. Reload the page before you change anything else.`;
+    this._readLists(now);
+    this._layoutOptions();
+    const have=what==="your presets"?"have":"has";
+    return now[key]===before ? `Home Assistant didn’t confirm this, and ${what} didn’t change. Try again.` :
+      `Home Assistant didn’t confirm this, but ${what} ${have} changed. Open ${what==="your presets"?"the preset":"Live layout"} to check it.`;
   }
 
   _layoutTitle(key) {
@@ -1088,13 +1109,13 @@ class SyncBoxRoomCard extends HTMLElement {
       if(!confirm(`Delete preset “${name}” from ${box}? Its saved layout and tags will be lost. The drawing on screen and your lights won’t change.`)) return;
     } else if(action==="preview" && (this._edited || this._drafts.size) && !confirm(`Open “${this._layoutTitle(name)}” and discard your unsaved edits? Cancel to keep editing.`)) return;
     this._setBusy(true);
-    const edits=this._edits;
+    const edits=this._edits, request=this._request;
     try {
       const hue=name.startsWith("@area:") ? name.slice(6) : null;
       const result=await this._hass.callWS({type:"syncbox_wled/room/layout",entry_id:entry,action,tags,
         ...(name.startsWith(BACKUP) ? {backup:name.slice(BACKUP.length)} : {name:hue?"":name}),
         ...(action!=="preview" ? {preview_revision:this._libraryRevision} : {})});
-      if(entry!==this._entryId) return;
+      if(request!==this._request) return;
       // Check the whole answer before any of it replaces what is on screen.
       const outputs=result.outputs || this._outputs;
       if(hue && !outputs.find(o=>o.id===hue)?.channels?.length) throw Error("Can’t read this Hue area. Check the bridge and try again.");
@@ -1134,8 +1155,11 @@ class SyncBoxRoomCard extends HTMLElement {
       $("layoutMsg").textContent=hue ? "Using Hue positions and configured colours. Choose Save this layout to keep your changes." : name ? `Previewing “${this._layoutTitle(name)}”. Your lights haven’t changed.` : "Showing the live layout.";
       if (name) $("status").textContent="Preview only";
     } catch(err) {
-      $("layoutMsg").textContent=err.message||String(err);
-    } finally { this._setBusy(false); }
+      if(request!==this._request) return;
+      const text=action==="preview" || REFUSALS.has(err.code) ? err.message||String(err) :
+        await this._unclear(request,"your presets","revision",this._libraryRevision);
+      if(text) $("layoutMsg").textContent=text;
+    } finally { if(request===this._request) this._setBusy(false); }
   }
 
   _changed(redraw = true) {
@@ -1156,6 +1180,8 @@ class SyncBoxRoomCard extends HTMLElement {
       if(trial) this.shadowRoot.getElementById("trialHint").textContent=message;
     };
     if(this._saving) return;
+    const request=this._request;
+    let sent=null;
     try {
       for (const o of this._room.objects) {
         const reason = o.mapping==="advanced" && (this._drafts.has(o.id) || !o.segments) ? "Check the segment draft first." :
@@ -1190,13 +1216,15 @@ class SyncBoxRoomCard extends HTMLElement {
         ...(asName!==null ? {as_name:asName} : this._liveRevision!=null ? {live_revision:this._liveRevision} : {})};
       let asked=false;
       const send=async extra=>{
-        try { return await this._hass.callWS({...command,...extra}); }
+        try { sent=command; return await this._hass.callWS({...command,...extra}); }
         catch(err){
-          if(err.code!=="live_changed" || entry!==this._entryId) throw err;
+          if(err.code!=="live_changed" || request!==this._request) throw err;
+          sent=null;
           if(asked) throw Error("The live layout changed again. Nothing was sent. Open Live layout to see it, or save your drawing under a new name.");
           asked=true;
           // Fetched before asking: the answer covers this version and no later one.
           const newer=await this._hass.callWS({type:"syncbox_wled/room/layout",entry_id:entry,name:"",action:"preview"});
+          if(request!==this._request) return null;
           if(!confirm("The live layout was changed somewhere else after you opened this one. "+
             (trial ? "Try your drawing anyway? The newer layout returns afterwards unless you choose Keep changes." :
               "Replace it with your drawing? The newer layout stays in the list."))) return null;
@@ -1207,14 +1235,14 @@ class SyncBoxRoomCard extends HTMLElement {
       let result;
       try { result=await send(); }
       catch(err){
-        if(!trial || entry!==this._entryId || !["no_frames","sync_off"].includes(err.code)) throw err;
+        if(!trial || request!==this._request || !["no_frames","sync_off"].includes(err.code)) throw err;
         const rainbow=err.code==="no_frames";
         const reason=rainbow ? "No TV colours are arriving from this box. Check Wi-Fi sync and playback. Test a still rainbow instead?" :
           "TV colours are arriving, but Screen sync is off. Temporarily send those colours to the lights?";
         if(!confirm(reason+" Enabled outputs will run for up to 30 seconds. Your switches won’t change.")) return;
         result=await send({trial_mode:rainbow?"rainbow":"temporary_live"});
       }
-      if(entry!==this._entryId) return;
+      if(request!==this._request) return;
       if(!result){
         this.shadowRoot.getElementById("layoutMsg").textContent="Nothing was sent. Choose Live layout to see the newer version.";
         return;
@@ -1223,6 +1251,7 @@ class SyncBoxRoomCard extends HTMLElement {
       if(trial){
         this._trial=result.token;
         this._trialDraft=snapshot;
+        this._trialLive=command.live_revision;
         this._trialMode=result.mode;
         this._showTrial(result.seconds);
         return;
@@ -1246,8 +1275,19 @@ class SyncBoxRoomCard extends HTMLElement {
       this._dirty = false;
       $("save").disabled=true;
       st.textContent = "Saved";
-    } catch (e) { fail((trial?"Couldn’t try this layout. ":"Save failed. ")+(e.message || e)); }
-    finally { this._setBusy(false); }
+    } catch (e) {
+      if(request!==this._request) return;
+      const known=!sent || REFUSALS.has(e.code);
+      if(trial) fail(known ? "Couldn’t try this layout. "+(e.message || e) :
+        "Home Assistant didn’t confirm the trial. If it did start, the previous plan returns within 30 seconds.");
+      else if(known) fail("Save failed. "+(e.message || e));
+      else {
+        const text=asName!==null ? await this._unclear(request,"your presets","revision",sent.preview_revision) :
+          await this._unclear(request,"the live layout","live_revision",sent.live_revision);
+        if(text) fail(text+" Your drawing is still here.");
+      }
+    }
+    finally { if(request===this._request) this._setBusy(false); }
   }
 
   _drawAll() {
@@ -1273,9 +1313,11 @@ class SyncBoxRoomCard extends HTMLElement {
   async _finishTrial(keep){
     if(!this._trial || this._saving) return;
     this._setBusy(true);
+    const request=this._request;
     const msg=text=>{this.shadowRoot.getElementById("layoutMsg").textContent=text};
     try {
       const result=await this._hass.callWS({type:"syncbox_wled/room/trial",entry_id:this._entryId,token:this._trial,keep});
+      if(request!==this._request) return;
       this._trial=null;
       this._showTrial(0);
       if(keep){
@@ -1292,12 +1334,18 @@ class SyncBoxRoomCard extends HTMLElement {
       }
       msg(keep?"Layout applied.":"Previous plan restored.");
     } catch(err) {
-      // The integration ends the trial either way and puts the previous plan back.
+      if(request!==this._request) return;
       this._trial=null;
       this._showTrial(0);
-      msg(keep ? "Not kept, and the previous plan is back. Your drawing is still here. "+(err.message||err) : err.message||String(err));
+      if(REFUSALS.has(err.code))  // the integration ended the trial and put the previous plan back
+        msg(keep ? "Not kept, and the previous plan is back. Your drawing is still here. "+(err.message||err) : err.message||String(err));
+      else if(!keep) msg("Home Assistant didn’t confirm this. The previous plan returns within 30 seconds of the start of the trial.");
+      else {
+        const text=await this._unclear(request,"the live layout","live_revision",this._trialLive);
+        if(text) msg(text+" Your drawing is still here.");
+      }
     }
-    finally {this._setBusy(false);}
+    finally {if(request===this._request) this._setBusy(false);}
   }
 
   _huePosition(o){

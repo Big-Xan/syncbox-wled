@@ -4,7 +4,9 @@ Run with pytest-homeassistant-custom-component on Python 3.13+.
 """
 import asyncio
 import json
+import os
 import socket
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1154,7 +1156,11 @@ async def test_failed_writes_change_nothing(hass, hass_storage, room_box, failur
     before = (await send("get"))["result"]
     await hass.async_block_till_done()
 
+    write = Store._async_write_data
+
     async def broken(self, data):
+        if self.key != _combined(entry):
+            return await write(self, data)
         if failure != "read_only":
             raise WriteError("disk full") if failure == "swallowed" else OSError("disk gone")
 
@@ -1305,7 +1311,9 @@ async def test_state_on_real_files(hass, tmp_path, monkeypatch):
     import importlib.util
     from homeassistant.helpers import storage
     from custom_components.syncbox_wled import layout_store
-    from custom_components.syncbox_wled.layout_store import LayoutStorageError, async_load_state, async_save_state
+    from custom_components.syncbox_wled.layout_store import (
+        LayoutDamagedError, LayoutUnconfirmedError, async_load_state, async_save_state,
+    )
     spec = importlib.util.spec_from_file_location("homeassistant.helpers.unpatched_storage", storage.__file__)
     real = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(real)
@@ -1330,5 +1338,195 @@ async def test_state_on_real_files(hass, tmp_path, monkeypatch):
     blocked = folder / f"{DOMAIN}.rooms.other"
     blocked.mkdir()
     (blocked / "x").write_text("", encoding="utf-8")
-    with pytest.raises(LayoutStorageError):
+    monkeypatch.setattr(layout_store, "READ_BACK_DELAYS", (0, 0))
+    with pytest.raises(LayoutUnconfirmedError):  # it can't be read either, so nobody knows
         await async_save_state(hass, "other", {**state})
+    # After a restart Home Assistant renames a file with invalid JSON and reports no data at all.
+    combined = folder / f"{DOMAIN}.rooms.box"
+    good = combined.read_text(encoding="utf-8")
+    combined.write_text(good[:40], encoding="utf-8")
+    rename = os.rename
+    monkeypatch.setattr(os, "rename", lambda a, b: rename(a, folder / Path(b).name.replace(":", "-")))  # for Windows
+    for key in (real.STORAGE_MANAGER, (DOMAIN, "combined")):
+        hass.data.pop(key, None)
+    for _ in range(2):
+        with pytest.raises(LayoutDamagedError):
+            await async_load_state(hass, "box")
+    assert [f.read_text(encoding="utf-8") for f in folder.glob("*.corrupt.*")] == [good[:40]] and not combined.exists()
+    assert legacy.read_text(encoding="utf-8") == text
+    combined.write_text(good, encoding="utf-8")
+    assert await async_load_state(hass, "box") == state
+
+
+def _combined(entry):
+    return f"{DOMAIN}.rooms.{entry.entry_id}"
+
+
+@contextmanager
+def _unreadable_after_write(entry, times):
+    """The combined file is written, then can't be read back for the next ``times`` attempts."""
+    from homeassistant.helpers.storage import Store
+    write, load, left = Store._async_write_data, Store.async_load, 0
+
+    async def wrote(self, data):
+        nonlocal left
+        await write(self, data)
+        if self.key == _combined(entry):
+            left = times
+
+    async def read(self):
+        nonlocal left
+        if self.key == _combined(entry) and left:
+            left -= 1
+            raise OSError("read failed")
+        return await load(self)
+
+    with (patch.object(Store, "_async_write_data", wrote), patch.object(Store, "async_load", read),
+          patch("custom_components.syncbox_wled.layout_store.READ_BACK_DELAYS", (0, 0, 0), create=True)):
+        yield
+
+
+async def _change(send, plan, action):
+    """One of the four permanent changes, on a box that runs plan(1) and has Movie = plan(5)."""
+    if action == "apply":
+        return await send("save", room=plan(2))
+    if action == "keep":
+        trial = (await send("save", room=plan(2), trial=True, trial_mode="rainbow"))["result"]
+        return await send("trial", token=trial["token"], keep=True)
+    if action == "overwrite":
+        return await send("save", room=plan(6), as_name="Movie", replace_name="Movie")
+    return await send("layout", name="Movie", action="delete")
+
+
+@pytest.mark.parametrize("action", ["apply", "keep", "overwrite", "delete"])
+async def test_unconfirmed_change_never_splits_file_and_lights(hass, hass_storage, room_box, action):
+    from custom_components.syncbox_wled.roommap import source_for
+    entry, send, base, fixed = room_box
+
+    def plan(x):  # every plan uses another part of the screen, so the lights show which one runs
+        return {**base, "objects": [{**fixed(x)["objects"][0], "cells": [x]}]}
+
+    await send("save", room=plan(5), as_name="Movie")
+    await send("save", room=plan(5), source_name="Movie")
+    if action in ("apply", "keep"):
+        await send("save", room=plan(1))
+    before = (await send("get"))["result"]
+    with _unreadable_after_write(entry, 3):
+        reply = await _change(send, plan, action)
+    # Written, but nobody could check. That is neither a success nor a failure.
+    assert reply["error"]["code"] == "unconfirmed" and not entry.runtime_data.trial
+    # The next card to ask gets one consistent answer: what is stored is what runs, under its own version.
+    after = (await send("get"))["result"]
+    engine, stored = entry.runtime_data, _state(hass_storage, entry)
+    assert after["room"] == stored["live"] == engine.room
+    assert (after["revision"], after["live_revision"]) == (engine.revision, engine.live_revision)
+    if action in ("apply", "keep"):
+        assert _x(engine.room) == [2] and engine.outputs[0].room == source_for(plan(2)["objects"][0], plan(2))
+        assert after["live_revision"] != before["live_revision"]
+        trial = (await send("save", room=plan(3), trial=True, trial_mode="rainbow"))["result"]
+        assert (await send("trial", token=trial["token"], keep=False))["success"] and _x(engine.room) == [2]
+    else:
+        assert _x(engine.room) == [5] and "active_copy" not in engine.room
+        assert after["revision"] != before["revision"] and after["live_revision"] == before["live_revision"]
+        assert (after["layouts"], engine.layout_names) == ((["Movie"],) * 2 if action == "overwrite" else ([], []))
+
+
+@pytest.mark.parametrize("action", ["apply", "keep", "overwrite", "delete"])
+async def test_short_read_failure_is_retried(hass, room_box, action):
+    entry, send, _, plan = room_box
+    await send("save", room=plan(5), as_name="Movie")
+    await send("save", room=plan(1))
+    with _unreadable_after_write(entry, 2):
+        assert (await _change(send, plan, action))["success"]
+    assert _x(entry.runtime_data.room) == ([2] if action in ("apply", "keep") else [1])
+
+
+async def test_nothing_changes_while_the_file_is_unreadable(hass, hass_storage, room_box):
+    entry, send, _, plan = room_box
+    await send("save", room=plan(1))
+    with _unreadable_after_write(entry, 99):
+        await send("save", room=plan(2))
+        stored = json.dumps(_state(hass_storage, entry))
+        replies = [await send("get"), await send("save", room=plan(3)), await send("save", room=plan(3), as_name="New")]
+    assert [r["success"] for r in replies] == [False] * 3
+    assert json.dumps(_state(hass_storage, entry)) == stored and _x(entry.runtime_data.room) == [1]
+
+
+_DAMAGE = {
+    "missing": None, "empty": {}, "only_live": {"live": {"width": 5, "depth": 4, "height": 2.5, "objects": []}},
+    "bad_preset": {"presets": {"Movie": None}}, "bad_live": {"live": {"objects": []}}, "bad_backups": {"backups": [{}]},
+    "bad_version": {"live_version": None},
+}
+
+
+@pytest.mark.parametrize("damage", _DAMAGE)
+@pytest.mark.parametrize("restart", [False, True])
+async def test_lost_or_damaged_layouts_never_revive_old_ones(hass, hass_storage, room_box, damage, restart):
+    from homeassistant.config_entries import ConfigEntryState
+    entry, send, base, plan = room_box
+    old = {f"{DOMAIN}.room.{entry.entry_id}": plan(7), f"{DOMAIN}.layouts.{entry.entry_id}": {"Old": plan(7)}}
+    for key, data in old.items():
+        hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": data}
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert _x(entry.runtime_data.room) == [7]
+    await send("save", room=plan(2))
+    await send("save", room=plan(3), as_name="Newer")
+    good = json.loads(json.dumps(hass_storage[_combined(entry)]))
+    if damage == "missing":
+        del hass_storage[_combined(entry)]
+    else:
+        change = _DAMAGE[damage]
+        keep = {} if damage in ("empty", "only_live") else good["data"]
+        hass_storage[_combined(entry)] = {**good, "data": {**keep, **change}}
+    left = json.dumps(hass_storage.get(_combined(entry)))
+    if restart:
+        hass.data.pop((DOMAIN, "combined"), None)
+        await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.state is ConfigEntryState.SETUP_ERROR and "backup" in entry.reason
+    else:
+        replies = [await send("get"), await send("save", room=plan(4)), await send("save", room=plan(4), as_name="Extra"),
+                   await send("layout", name="Newer", action="delete")]
+        assert ["backup" in r.get("error", {}).get("message", "") for r in replies] == [True] * 4
+        assert _x(entry.runtime_data.room) == [2]  # the lights carry on
+    assert json.dumps(hass_storage.get(_combined(entry))) == left
+    # Putting the file back is all it takes.
+    hass_storage[_combined(entry)] = good
+    await hass.config_entries.async_reload(entry.entry_id)
+    got = (await send("get"))["result"]
+    assert _x(got["room"]) == [2] and got["layouts"] == ["Old", "Newer"]
+
+
+async def test_unreadable_layouts_at_startup_are_retried(hass, room_box):
+    from homeassistant.config_entries import ConfigEntryState
+    entry, send, _, plan = room_box
+    await send("save", room=plan(2))
+    with _unreadable_after_write(entry, 99):
+        await send("save", room=plan(3))
+        await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert _x(entry.runtime_data.room) == [3]
+
+
+async def test_no_change_is_accepted_during_shutdown(hass, hass_storage, room_box):
+    """Home Assistant puts off writes while it stops, so they can't be checked."""
+    from homeassistant.core import CoreState
+    entry, send, _, plan = room_box
+    await send("save", room=plan(1))
+    stored = json.dumps(_state(hass_storage, entry))
+    hass.set_state(CoreState.stopping)
+    try:
+        assert "shutting down" in (await send("save", room=plan(2)))["error"]["message"]
+    finally:
+        hass.set_state(CoreState.running)
+    assert json.dumps(_state(hass_storage, entry)) == stored and _x(entry.runtime_data.room) == [1]
+
+
+async def test_unusable_old_layout_is_never_written(hass, hass_storage, room_box):
+    entry, send, _, plan = room_box
+    key = f"{DOMAIN}.layouts.{entry.entry_id}"
+    hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": {"Odd": {"width": 5}}}
+    assert (await send("get"))["result"]["layouts"] == ["Odd"]
+    assert "earlier version" in (await send("save", room=plan(1)))["error"]["message"]
+    assert _combined(entry) not in hass_storage and entry.runtime_data.room["objects"] == []
+    assert (await send("get"))["success"]

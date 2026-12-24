@@ -1,8 +1,10 @@
 """One file per box: the live room, saved presets and recovery copies, changed together or not at all."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
@@ -11,24 +13,94 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 
+_LOGGER = logging.getLogger(__name__)
+
 DEFAULT_ROOM = {"width": 5.0, "depth": 4.0, "height": 2.5, "objects": [], "pause_unplaced": False, "preserve_segments": True}
 FIRST = "first"  # the room before the first change, kept for good
 BACKUP_TITLES = {FIRST: "Before first edit"}
 PREVIOUS_TITLE = "Previous live layout"
 KEEP_PREVIOUS = 5
+READ_BACK_DELAYS = (0, 0.2, 1)  # s before each attempt to check a write
 
 
 class LayoutStorageError(HomeAssistantError):
     """The change did not reach storage. Nothing else has been touched."""
 
 
+class LayoutUnconfirmedError(HomeAssistantError):
+    """The change was handed to storage, and nobody could check whether it arrived."""
+
+
+class LayoutDamagedError(HomeAssistantError):
+    """The layouts are gone or unusable. Only the user can decide what replaces them."""
+
+
 def _store(hass, entry_id: str) -> Store:
     return Store(hass, 1, f"{DOMAIN}.rooms.{entry_id}")
 
 
+def _marker(hass, entry_id: str) -> Store:
+    """Says that the combined file exists, so its loss is not mistaken for an upgrade that has yet to happen."""
+    return Store(hass, 1, f"{DOMAIN}.rooms_moved.{entry_id}")
+
+
+def _combined(hass) -> set[str]:
+    """Entries whose combined file and marker were seen since Home Assistant started."""
+    return hass.data.setdefault((DOMAIN, "combined"), set())
+
+
+async def _mark_combined(hass, entry_id: str) -> None:
+    if entry_id in _combined(hass):
+        return
+    _combined(hass).add(entry_id)
+    try:
+        if not await _marker(hass, entry_id).async_load():
+            await _marker(hass, entry_id).async_save({"moved": True})
+    except Exception:  # noqa: BLE001 - the layouts themselves are safe; the next start tries again
+        _LOGGER.warning("Could not note that the layouts of %s have moved", entry_id, exc_info=True)
+
+
+async def _is_combined(hass, entry_id: str) -> bool:
+    return entry_id in _combined(hass) or await _marker(hass, entry_id).async_load() is not None
+
+
+def _damaged(entry_id: str, problem: str) -> LayoutDamagedError:
+    return LayoutDamagedError(
+        f"The saved layouts of this box are {problem}. Nothing was changed. Restore the file "
+        f".storage/{DOMAIN}.rooms.{entry_id} from a backup, then restart Home Assistant.")
+
+
+def _is_room(room) -> bool:
+    return isinstance(room, dict) and isinstance(room.get("objects"), list) and all(isinstance(o, dict) for o in room["objects"])
+
+
+def _is_state(state) -> bool:
+    """Only what the rest of the integration relies on. Presets from older versions may lack newer fields."""
+    if not isinstance(state, dict):
+        return False
+    live, presets, backups = state.get("live"), state.get("presets"), state.get("backups")
+    return (_is_room(live) and all(isinstance(live.get(k), (int, float)) for k in ("width", "depth", "height"))
+            and all(isinstance(state.get(k), str) and state[k] for k in ("live_version", "library_version"))
+            and isinstance(presets, dict) and all(map(_is_room, presets.values()))
+            and isinstance(backups, list)
+            and all(isinstance(b, dict) and isinstance(b.get("id"), str) and "saved" in b and _is_room(b.get("room"))
+                    for b in backups))
+
+
 async def async_load_state(hass, entry_id: str) -> dict:
     """{live, live_version, presets, library_version, backups: [{id, saved, room}]}, newest backup first."""
-    if state := await _store(hass, entry_id).async_load():
+    try:
+        state = await _store(hass, entry_id).async_load()
+        combined = state is not None or await _is_combined(hass, entry_id)
+    except Exception as err:
+        raise LayoutStorageError("Home Assistant could not read the saved layouts. Nothing was changed. Check its log.") from err
+    if combined:
+        # Also None when Home Assistant found invalid JSON: it renames that file and carries on without it.
+        if state is None:
+            raise _damaged(entry_id, "missing")
+        if not _is_state(state):
+            raise _damaged(entry_id, "damaged")
+        await _mark_combined(hass, entry_id)
         return state
     # Up to 0.6.4b8 the room and the presets had a file each. They are read but never changed,
     # so an older version of the integration still finds them.
@@ -52,14 +124,30 @@ def _from_legacy(live: dict | None, presets: dict) -> dict:
 
 async def async_save_state(hass, entry_id: str, state: dict) -> None:
     """Write everything in one go and prove it arrived: Store logs a failed write without raising."""
+    if hass.is_stopping:  # writes are put off until the very end, too late to check them
+        raise LayoutStorageError("Home Assistant is shutting down. Nothing was changed.")
+    if not _is_state(state):  # data from an older version; once written, it would be refused as damaged
+        raise LayoutStorageError("One of the layouts from an earlier version can't be used. Nothing was changed.")
     state["write"] = uuid4().hex
+    problem = None
     try:
         await _store(hass, entry_id).async_save(state)
-        stored = await _store(hass, entry_id).async_load()
-    except Exception as err:
-        raise LayoutStorageError("Home Assistant could not save the change. Check its free disk space and log.") from err
-    if not stored or stored.get("write") != state["write"]:
-        raise LayoutStorageError("Home Assistant could not save the change. Check its free disk space and log.")
+    except Exception as err:  # noqa: BLE001 - an error doesn't prove that nothing was written; the file does
+        problem = err
+    for delay in READ_BACK_DELAYS:
+        await asyncio.sleep(delay)
+        try:
+            stored = await _store(hass, entry_id).async_load()
+            break
+        except Exception as err:  # noqa: BLE001
+            problem = err
+    else:
+        raise LayoutUnconfirmedError("Home Assistant could not check whether the change was saved. See its log.") from problem
+    if stored is None and entry_id in _combined(hass):
+        raise _damaged(entry_id, "missing") from problem
+    if not isinstance(stored, dict) or stored.get("write") != state["write"]:
+        raise LayoutStorageError("Home Assistant could not save the change. Check its free disk space and log.") from problem
+    await _mark_combined(hass, entry_id)
 
 
 def new_version() -> str:

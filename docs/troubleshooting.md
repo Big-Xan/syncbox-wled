@@ -36,6 +36,25 @@ Check **Settings → Repairs** for a notice about the box and confirm its new ad
 Home Assistant could not write the layout file. Your lights and saved layouts are unchanged, and the drawing is still
 on screen. Check free disk space and the Home Assistant log, then try again.
 
+## “Home Assistant didn’t confirm this”
+
+The connection dropped, or the layout file could not be read back, so the change may or may not have been saved. The
+card looks up what is stored and tells you whether it changed. Your drawing stays on screen. If the live layout did
+change, the lights switch to it the next time a card or the device selector reads the file.
+
+## “The saved layouts of this box are missing” or “damaged”
+
+The integration stops saving instead of falling back to older layouts. If Home Assistant found invalid JSON, it kept
+that file with `.corrupt` in its name.
+
+1. Copy everything that starts with `syncbox_wled.` from `.storage` in your configuration folder to a safe place.
+2. Stop Home Assistant.
+3. Restore the file named in the message from a backup, then start Home Assistant.
+
+Without a backup you can start again from the layouts you had before upgrading to 0.6.4: with Home Assistant stopped,
+move both `syncbox_wled.rooms.…` and `syncbox_wled.rooms_moved.…` for that box out of `.storage`. Anything saved since the
+upgrade is lost.
+
 ## Going back to an earlier version
 
 Versions up to 0.6.4 beta 8 kept layouts in other files. This version leaves those as they were at the upgrade, so an

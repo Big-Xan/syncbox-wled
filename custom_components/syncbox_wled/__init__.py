@@ -11,6 +11,7 @@ from types import MappingProxyType
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -26,7 +27,7 @@ from .hue_output import HueOutput
 from .layout import LoopLayout, Mapper
 from .outputs import LightOutput, WledOutput
 from .regions import SegmentMapper, parse_segments
-from .layout_store import async_load_state
+from .layout_store import LayoutDamagedError, LayoutStorageError, async_load_state
 from .repairs import clear_suggestion, update_suggestion
 from .room import _layout_lock, apply_room, async_setup_room_api, show_state
 
@@ -122,7 +123,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: SyncBoxConfigEntry) -> b
         except Exception:  # noqa: BLE001 - a broken output must not take the box down
             _LOGGER.exception("Could not set up output %s", sub.title)
     async with _layout_lock(hass, entry.entry_id):  # a save may still be finishing during a reload
-        state = await async_load_state(hass, entry.entry_id)
+        try:
+            state = await async_load_state(hass, entry.entry_id)
+        except (LayoutDamagedError, LayoutStorageError) as err:
+            for out in engine.outputs:
+                out.close()
+            retry = isinstance(err, LayoutStorageError)  # a damaged file needs the user first
+            raise (ConfigEntryNotReady if retry else ConfigEntryError)(str(err)) from err
         engine.room = state["live"]
         show_state(engine, state)
         apply_room(engine, engine.room)

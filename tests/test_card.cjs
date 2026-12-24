@@ -311,3 +311,47 @@ test("saving a new preset does not make an outdated card look current", async ()
     assert.equal(c._libraryRevision, stale ? "p1" : "p2");
   }
 });
+
+test("an answer for the previous box or an earlier view is ignored", async () => {
+  const actions = {
+    keep: c => { c._trial = "t"; return c._finishTrial(true); },
+    restore: c => { c._trial = "t"; return c._finishTrial(false); },
+    apply: c => c._save(),
+    open: c => c._readLayout("preview", "Gaming")
+  };
+  for (const [name, start] of Object.entries(actions)) for (const fails of [false, true]) {
+    const {c, fields} = liveCard({_edited:name !== "open", _drafts:new Map()});
+    const other = {_trial:"other box", _names:["Other"], _liveRevision:"l9", _libraryRevision:"p9", _saving:true};
+    let done, asked = 0;
+    c._hass = {callWS: () => { asked++; return new Promise((yes, no) => { done = fails ? no : yes; }); }};
+    const job = start(c);
+    // What _init does for a new view. The box can be the same one again.
+    Object.assign(c, {_request:Symbol(), ...other});
+    fields.layoutMsg.textContent = fields.status.textContent = "untouched";
+    done(fails ? {code:3} : {room:{objects:[]}, layouts:["Gaming"], revision:"p2", live_revision:"l2"});
+    await job;
+    assert.deepEqual(Object.fromEntries(Object.keys(other).map(k => [k, c[k]])), other, name);
+    assert.deepEqual([fields.layoutMsg.textContent, fields.status.textContent, asked], ["untouched", "untouched", 1], name);
+  }
+});
+
+test("without a clear answer the card looks at what is stored", async () => {
+  for (const [stored, expected] of [["l1", /live layout didn’t change/], ["l2", /live layout has changed/], [null, /unclear/]]) {
+    for (const keep of [true, false]) {
+      const {c, fields} = liveCard();
+      c._hass = {callWS: async m => {
+        if (m.trial) return {token:"t", seconds:30, mode:"live"};
+        if (!m.type.endsWith("/layout") || !stored) throw {type:"result", success:false, error:{code:3}};
+        return {room:{objects:[]}, layouts:[], revision:"p1", live_revision:stored};
+      }};
+      if (keep) { await c._save(null, true); await c._finishTrial(true); }
+      else await c._save();
+      const text = fields[keep ? "layoutMsg" : "status"].textContent;
+      assert.match(text, expected);
+      assert.match(text, /drawing is still here/);
+      assert.doesNotMatch(text, /object Object|previous plan is back|Save failed/);
+      // The drawing stays unsaved and based on what it was opened from, so a conflict is still noticed.
+      assert.deepEqual([c._edited, c._liveRevision, c._saving], [true, "l1", false]);
+    }
+  }
+});
