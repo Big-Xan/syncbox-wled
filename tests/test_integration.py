@@ -1796,3 +1796,146 @@ async def test_files_written_by_beta_6_are_accepted(hass, hass_storage, hue_box)
         assert opened == old["layouts"][name]
         assert (await send("save", room=opened))["success"]
     assert now() == before
+
+
+@asynccontextmanager
+async def _cancelled(owner, name, skip=0, key=None):
+    """Cancel the card's command while ``name`` runs, then let ``name`` finish, as a write in another thread would."""
+    real, reached, go, calls = getattr(owner, name), asyncio.Event(), asyncio.Event(), 0
+
+    async def paused(self, *args):
+        nonlocal calls
+        if key is None or self.key == key:
+            calls += 1
+            if calls == skip + 1:
+                reached.set()
+                await go.wait()
+        return await real(self, *args)
+
+    async def step(self, *args):
+        return await asyncio.shield(asyncio.ensure_future(paused(self, *args)))
+
+    with patch.object(owner, name, step):
+        yield reached
+        command = next(t for t in asyncio.all_tasks() if t.get_name().startswith("websocket_api.async:"))
+        command.cancel()
+        await asyncio.sleep(0)
+        command.cancel()  # once more, while it may be finishing
+        await asyncio.sleep(0)
+        go.set()
+        await asyncio.wait({command}, timeout=5)
+        assert command.cancelled()
+        await asyncio.sleep(.05)
+
+
+async def _cancel(job, *where, **options):
+    async with _cancelled(*where, **options) as reached:
+        waiting = asyncio.ensure_future(job)
+        await asyncio.wait_for(reached.wait(), 5)
+    waiting.cancel()  # a cancelled command sends no answer
+    await asyncio.wait({waiting})
+
+
+async def _is_settled(hass_storage, entry, send, plan, x):
+    """File, lights and announced versions agree, and work goes on without a reload."""
+    engine, stored = entry.runtime_data, _state(hass_storage, entry)
+    assert engine.room == stored["live"] and _x(engine.room) == x and not engine.trial
+    assert (engine.revision, engine.live_revision) == (stored["library_version"], stored["live_version"])
+    got = await send("get")
+    assert got["success"] and got["result"]["room"] == stored["live"]
+    assert (await send("save", room=plan(3)))["success"] and _x(engine.room) == [3]
+
+
+@pytest.mark.parametrize("step", ["write", "readback"])
+@pytest.mark.parametrize("action", ["apply", "keep", "overwrite", "delete"])
+async def test_cancelling_never_splits_file_and_lights(hass, hass_storage, room_box, action, step):
+    """Home Assistant cancels the card's commands when it stops."""
+    from homeassistant.helpers.storage import Store
+    entry, send, _, plan = room_box
+    await send("save", room=plan(5), as_name="Movie")
+    await send("save", room=plan(1))
+    if action == "keep":
+        trial = (await send("save", room=plan(2), trial=True, trial_mode="rainbow"))["result"]
+        job = send("trial", token=trial["token"], keep=True)
+    else:
+        job = _change(send, plan, action)
+    name, skip = {"write": ("_async_write_data", 0), "readback": ("async_load", 1)}[step]
+    await _cancel(job, Store, name, skip=skip, key=_combined(entry))
+    await _is_settled(hass_storage, entry, send, plan, [2] if action in ("apply", "keep") else [1])
+
+
+@pytest.mark.parametrize("action", ["apply", "keep", "preset"])
+async def test_cancelling_the_very_first_change(hass, hass_storage, room_box, action):
+    """Its write is checked, and only the note that the layouts have moved is still missing."""
+    from homeassistant.helpers.storage import Store
+    entry, send, _, plan = room_box
+    marker = f"{DOMAIN}.rooms_moved.{entry.entry_id}"
+    if action == "keep":
+        trial = (await send("save", room=plan(2), trial=True, trial_mode="rainbow"))["result"]
+        job = send("trial", token=trial["token"], keep=True)
+    else:
+        job = send("save", room=plan(2), **({"as_name": "Movie"} if action == "preset" else {}))
+    await _cancel(job, Store, "async_load", skip=1, key=marker)
+    await _is_settled(hass_storage, entry, send, plan, [] if action == "preset" else [2])
+    assert marker in hass_storage
+
+
+@pytest.mark.parametrize("command", ["apply", "get"])
+async def test_cancelling_a_switch_to_another_area(hass, hass_storage, hue_box, command):
+    from custom_components.syncbox_wled.engine import SyncEngine
+    entry, send, _, plan = hue_box
+    engine = entry.runtime_data
+    a, b = engine.presets
+    await send("save", room={**plan(1), "area_ref": a})
+    change = {**plan(2), "area_ref": b}
+    if command == "get":
+        await _apply_unconfirmed(entry, send, change)
+    await _cancel(send("save", room=change) if command == "apply" else send("get"), SyncEngine, "select_area")
+    assert engine.area == b and engine.room == _state(hass_storage, entry)["live"] and _x(engine.room) == [2]
+    assert (await send("get"))["success"] and (await send("save", room={**plan(3), "area_ref": b}))["success"]
+
+
+@pytest.mark.parametrize("pending", ["preset", "apply"])
+@pytest.mark.parametrize("change", ["drawing", "area", "version"])
+async def test_a_pending_write_only_covers_what_was_asked_for(hass, hass_storage, hue_box, pending, change):
+    """The file still carries the write that nobody could check, but its live layout is not the one that was sent."""
+    entry, send, _, plan = hue_box
+    engine = entry.runtime_data
+    a, b = engine.presets
+    await send("save", room={**plan(1), "area_ref": a})
+    with _unreadable_after_write(entry, 3):
+        fields = {"as_name": "Movie"} if pending == "preset" else {}
+        assert (await send("save", room={**plan(5), "area_ref": a}, **fields))["error"]["code"] == "unconfirmed"
+    before, file = _running(engine), hass_storage[_combined(entry)]
+    good = json.dumps(file["data"])
+    data = json.loads(good)
+    if change == "version":
+        data["live_version"] = "other"
+        data["live"]["objects"][0]["x"] = 5
+    else:
+        data["live"]["objects"][0].update(x=9, cells=[9])
+    if change == "area":
+        data["live"].update(area_ref=b, area_config="cfg-B")
+    file["data"] = data
+    for reply in [await send("get"), await send("layout", action="preview"), await send("save", room=plan(6))]:
+        assert reply["error"]["code"] == "damaged" and "outside" in reply["error"]["message"]
+    assert _running(engine) == before and json.dumps(file["data"]) == json.dumps(data)
+    # With the expected contents back, the change is finished after all.
+    file["data"] = json.loads(good)
+    got = (await send("get"))["result"]
+    assert engine.area == a and _x(engine.room) == _x(got["room"]) == ([1] if pending == "preset" else [5])
+    assert (await send("save", room=plan(6)))["success"]
+
+
+async def test_a_failed_placement_is_tried_again(room_box):
+    from custom_components.syncbox_wled import room
+    entry, send, _, plan = room_box
+    lamp = entry.runtime_data.outputs[0]
+    await send("save", room=plan(1))
+    before = lamp.room
+    changed = plan(2)
+    changed["objects"][0]["cells"] = [9]
+    with patch.object(room, "apply_room", side_effect=RuntimeError("placement failed")):
+        assert (await send("save", room=changed))["success"]
+    assert lamp.room == before
+    assert (await send("get"))["success"] and lamp.room != before

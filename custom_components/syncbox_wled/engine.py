@@ -106,6 +106,7 @@ class SyncEngine:
         self.area: str | None = None
         self.layout_names = []
         self.trial = None
+        self.misplaced = False  # placing the stored room failed; the next read tries again
         self.balance = 1.0
         self.tv_reference = None
         self.tv_flags = {"start_with_tv": False, "stop_with_tv": False, "follow_brightness": False}

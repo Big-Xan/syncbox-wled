@@ -2,7 +2,7 @@
 
 Published versions follow the GitHub releases.
 
-## Unreleased · 0.6.4 beta 11
+## Unreleased · 0.6.4 beta 12
 
 Changes since 0.6.3. The [room card walkthrough](docs/room-card.md#your-first-layout)
 shows how to try a new mapping while keeping the current one.
@@ -34,7 +34,11 @@ shows how to try a new mapping while keeping the current one.
 * A box's live room, presets and backups now share one file. A failed write is reported and changes
   nothing, on the lights or in storage. The files from earlier versions are read once and left as they are.
 * If Home Assistant can't check whether a change was saved, or its answer gets lost, the card says so and looks up
-  what is stored instead of reporting a failure. If that change was saved, it is finished then.
+  what is stored instead of reporting a failure. If exactly that change was saved, it is finished then.
+* A change that has started is always finished, also when Home Assistant stops the request halfway, so the
+  lights and the layout file always match.
+* If a trial was already over when you choose **Keep changes**, the card looks up the live layout and tells you whether
+  it changed.
 * A layout file that was changed outside the integration never reaches the lights by itself. Reload the box to use it.
 * If the layout file goes missing or is damaged, nothing is saved over it and older layouts don't come back in its
   place. The message names the file to restore from a backup.

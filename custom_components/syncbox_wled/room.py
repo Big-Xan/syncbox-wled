@@ -72,6 +72,33 @@ def _already_stored(step: str):
         _LOGGER.exception("The layout is stored, but %s failed", step)
 
 
+async def _finish(hass, work):
+    """Let ``work`` finish even if the caller is cancelled, then pass that on. Called with the entry lock, which stays held.
+
+    A write can't be called back once its thread runs. So a change always reaches its end, and is never left stored
+    without the lights following it.
+    """
+    task, cancelled = hass.async_create_task(work), False
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        if not task.cancelled() and (err := task.exception()):
+            _LOGGER.warning("A layout change was cancelled, and failed: %s", err)
+        raise asyncio.CancelledError
+    return task.result()
+
+
+def _place(engine) -> None:
+    """Put the stored room on the lights. If that fails, the next read tries again."""
+    engine.misplaced = True
+    with _already_stored("placing the lights"):
+        apply_room(engine, engine.room)
+        engine.misplaced = False
+
+
 async def _run_stored(engine, state: dict) -> None:
     """Called with the entry lock, once ``state`` is known to be stored and its area was checked."""
     live = state["live"]
@@ -79,8 +106,7 @@ async def _run_stored(engine, state: dict) -> None:
         with _already_stored("switching the Hue area"):
             await engine.select_area(sid)
     engine.room = live
-    with _already_stored("placing the lights"):
-        apply_room(engine, live)
+    _place(engine)
     show_state(engine, state)
     with _already_stored("telling the entities"):
         engine._on_status()
@@ -89,9 +115,9 @@ async def _run_stored(engine, state: dict) -> None:
 async def load_and_settle(hass, entry) -> dict:
     """Called with the entry lock. Read what is stored, which must be what the lights use.
 
-    The one difference that is resolved here is a change of our own that was written but could not be checked: it
-    is finished now, as a restart would do. Any other difference came from outside. Reading must not act on that,
-    so it is refused, and the lights and the announced versions stay as they are.
+    The one difference that is resolved here is a change of our own that was written but could not be checked, and
+    still is what we sent: it is finished now, as a restart would do. Any other difference came from outside. Reading
+    must not act on that, so it is refused, and the lights and the announced versions stay as they are.
     """
     engine = entry.runtime_data
     state = await async_load_state(hass, entry.entry_id)
@@ -109,7 +135,9 @@ async def load_and_settle(hass, entry) -> dict:
             except ValueError as err:
                 raise LayoutDamagedError("Your last change was saved, but its Hue area has changed since. Your lights keep their "
                                          "current layout. Reload this box under Settings > Devices & services.") from err
-            await _run_stored(engine, state)
+            await _finish(hass, _run_stored(engine, state))
+    elif engine.misplaced and not engine.trial:
+        _place(engine)
     settled(hass, entry.entry_id)
     show_state(engine, state)
     return state
@@ -191,7 +219,7 @@ async def _register_card(hass: HomeAssistant) -> None:
     lovelace = hass.data.get("lovelace")
     resources = (lovelace.get("resources") if isinstance(lovelace, dict)
                  else getattr(lovelace, "resources", None))
-    url = f"{CARD_URL}?v=0.6.4b11"
+    url = f"{CARD_URL}?v=0.6.4b12"
     try:
         if resources is not None:
             if hasattr(resources, "async_get_info"):
@@ -717,12 +745,17 @@ async def _save_presets(hass, entry, state, changed=None):
     if renounce:
         del live["active_copy"]  # the lights still show what the preset used to be
     state["library_version"] = new_version()
-    await async_save_state(hass, entry.entry_id, state)
-    if renounce:
-        (engine.trial["previous"] if engine.trial else engine.room).pop("active_copy", None)
-    show_state(engine, state)
-    with _already_stored("telling the entities"):
-        engine._on_status()
+
+    async def store():
+        await async_save_state(hass, entry.entry_id, state)
+        if renounce:
+            (engine.trial["previous"] if engine.trial else engine.room).pop("active_copy", None)
+        settled(hass, entry.entry_id)
+        show_state(engine, state)
+        with _already_stored("telling the entities"):
+            engine._on_status()
+
+    await _finish(hass, store())
 
 
 def bind_area(engine, room):
@@ -749,37 +782,46 @@ async def commit_room(hass, entry, room, state):
         except ValueError:
             pass  # its area is gone; keep the plan as it was
     replace_live(state, room, previous)
-    await async_save_state(hass, entry.entry_id, state)
-    await _run_stored(engine, state)
+
+    async def store():
+        await async_save_state(hass, entry.entry_id, state)
+        await _run_stored(engine, state)
+        settled(hass, entry.entry_id)
+
+    await _finish(hass, store())
 
 
 async def finish_trial(hass, entry, token, keep):
     """Return the stored lists and versions after a Keep, True after a restore, or False if it had ended."""
     async with _layout_lock(hass, entry.entry_id):
-        engine = entry.runtime_data
-        trial = engine.trial
-        if not trial or token != trial["token"]:
-            return False
-        committed = None
-        try:
-            if keep and time.monotonic() < trial["until"]:
-                state = await load_and_settle(hass, entry)
-                if state["live_version"] == trial["live_version"]:
-                    await commit_room(hass, entry, trial["draft"], state)
-                    committed = describe(state)  # read before another writer gets the lock
-        finally:
-            trial["timer"].cancel()
-            engine.trial = None
-            if not committed:
-                engine.room = trial["previous"]
-                apply_room(engine, engine.room)
-            if trial["mode"] != "live" and not (engine.enabled and engine.streaming):
-                for output in engine.outputs:
-                    try:
-                        await output.stop()
-                    except Exception:  # noqa: BLE001 - still restore the rest of the room
-                        _LOGGER.exception("Could not stop trial on %s", output.title)
-        return (committed or False) if keep else True
+        return await _finish(hass, _end_trial(hass, entry, token, keep))
+
+
+async def _end_trial(hass, entry, token, keep):
+    engine = entry.runtime_data
+    trial = engine.trial
+    if not trial or token != trial["token"]:
+        return False
+    committed = None
+    try:
+        if keep and time.monotonic() < trial["until"]:
+            state = await load_and_settle(hass, entry)
+            if state["live_version"] == trial["live_version"]:
+                await commit_room(hass, entry, trial["draft"], state)
+                committed = describe(state)  # read before another writer gets the lock
+    finally:
+        trial["timer"].cancel()
+        engine.trial = None
+        if not committed:
+            engine.room = trial["previous"]
+            apply_room(engine, engine.room)
+        if trial["mode"] != "live" and not (engine.enabled and engine.streaming):
+            for output in engine.outputs:
+                try:
+                    await output.stop()
+                except Exception:  # noqa: BLE001 - still restore the rest of the room
+                    _LOGGER.exception("Could not stop trial on %s", output.title)
+    return (committed or False) if keep else True
 
 
 @websocket_api.websocket_command({

@@ -355,3 +355,35 @@ test("without a clear answer the card looks at what is stored", async () => {
     }
   }
 });
+
+test("an ended trial is never called restored without looking", async () => {
+  // Expired after a restore, after someone else's change, after this card's own Keep, or with no way to look.
+  for (const [stored, expected] of [["l1", /had already ended, and the live layout didn’t change/],
+    ["l2", /had already ended, but the live layout has changed/], [null, /had already ended, so it’s unclear/]]) {
+    const {c, fields} = liveCard();
+    c._hass = {callWS: async m => {
+      if (m.trial) return {token:"t", seconds:30, mode:"live"};
+      if (m.type.endsWith("/trial")) throw {code:"expired", message:"The trial has ended."};
+      if (!stored) throw {code:3};
+      return {room:{objects:[]}, layouts:[], revision:"p1", live_revision:stored};
+    }};
+    await c._save(null, true);
+    await c._finishTrial(true);
+    assert.match(fields.layoutMsg.textContent, expected);
+    assert.match(fields.layoutMsg.textContent, /drawing is still here/);
+    assert.doesNotMatch(fields.layoutMsg.textContent, /plan is back|Not kept/);
+    assert.deepEqual([c._edited, c._liveRevision, c._trial], [true, "l1", null]);
+  }
+});
+
+test("the end of a trial is compared with the live layout", () => {
+  for (const [now, expected] of [["l1", /^Trial ended\. Previous plan restored\.$/], ["l2", /^Trial ended\. The live layout has changed since/]]) {
+    const {c, fields} = liveCard();
+    for (const id of ["trialBar", "trialClock", "keep", "undoTrial"]) fields[id] ??= {};
+    delete c._showTrial;
+    Object.assign(c, {_trial:"t", _trialLive:"l1", _live:{live_revision:now}, _saving:false});
+    c._showTrial(0);
+    assert.match(fields.layoutMsg.textContent, expected);
+    assert.equal(c._trial, null);
+  }
+});

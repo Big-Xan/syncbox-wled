@@ -42,6 +42,9 @@ The connection dropped, or the layout file could not be read back, so the change
 card looks up what is stored and tells you whether it changed. Your drawing stays on screen. If the live layout did
 change, the lights switch to it the next time a card or the device selector reads the file.
 
+“The trial had already ended” means that your answer came after the 30 seconds, or a second time. The card compares the
+live layout with the one from before the trial and tells you whether it changed.
+
 “Your last change was not saved” means that it turned out to be lost. The layouts from before it are unchanged.
 
 ## “The layout file was changed outside this integration” or “its Hue area has changed since”

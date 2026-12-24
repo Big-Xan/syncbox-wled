@@ -348,7 +348,8 @@ const BACKUP = "@backup:"+"-".repeat(48)+":";
 const REFUSALS = new Set(["invalid","invalid_format","not_found","unauthorized","outdated","changed","live_changed","busy","area",
   "no_frames","sync_off","expired","not_saved","lost","damaged","unknown_command"]);
 // Of those, the ones that also confirm that a trial has ended and the previous plan is back.
-const RESTORED = new Set(["expired","not_saved","lost","damaged"]);
+// "expired" isn't one: that trial was over already, and the live layout may have been changed since.
+const RESTORED = new Set(["not_saved","lost","damaged"]);
 
 class SyncBoxRoomCard extends HTMLElement {
   setConfig(config) {
@@ -491,17 +492,17 @@ class SyncBoxRoomCard extends HTMLElement {
 
   /** No clear answer to a change: look at what is stored now. The versions this drawing is based on stay as they
       are, so it still can't replace anything unseen. Returns nothing when the card has moved on. */
-  async _unclear(request, what, key, before) {
+  async _unclear(request, what, key, before, lead="Home Assistant didn’t confirm this") {
     let now, known;
     try { now=await this._hass.callWS({type:"syncbox_wled/room/layout",entry_id:this._entryId,name:"",action:"preview"}); }
     catch(err) { if(["lost","damaged"].includes(err.code)) known=err.message; }
     if(request!==this._request) return;
-    if(!now) return known || `Home Assistant didn’t confirm this, so it’s unclear whether ${what} changed. Reload the page before you change anything else.`;
+    if(!now) return known || `${lead}, so it’s unclear whether ${what} changed. Reload the page before you change anything else.`;
     this._readLists(now);
     this._layoutOptions();
     const have=what==="your presets"?"have":"has";
-    return now[key]===before ? `Home Assistant didn’t confirm this, and ${what} didn’t change. Try again.` :
-      `Home Assistant didn’t confirm this, but ${what} ${have} changed. Open ${what==="your presets"?"the preset":"Live layout"} to check it.`;
+    return now[key]===before ? `${lead}, and ${what} didn’t change. Try again.` :
+      `${lead}, but ${what} ${have} changed. Open ${what==="your presets"?"the preset":"Live layout"} to check it.`;
   }
 
   _layoutTitle(key) {
@@ -1308,7 +1309,8 @@ class SyncBoxRoomCard extends HTMLElement {
     $("keep").hidden=$("undoTrial").hidden=!this._trial;
     if(!seconds && this._trial && !this._saving){
       this._trial=null;
-      $("layoutMsg").textContent="Trial ended. Previous plan restored.";
+      $("layoutMsg").textContent=this._live?.live_revision===this._trialLive ? "Trial ended. Previous plan restored." :
+        "Trial ended. The live layout has changed since. Open Live layout to check it.";
     }
   }
 
@@ -1339,12 +1341,13 @@ class SyncBoxRoomCard extends HTMLElement {
       if(request!==this._request) return;
       this._trial=null;
       this._showTrial(0);
-      if(REFUSALS.has(err.code)) msg(!keep ? err.message||String(err) :
+      if(REFUSALS.has(err.code) && !(keep && err.code==="expired")) msg(!keep ? err.message||String(err) :
         (RESTORED.has(err.code) ? "Not kept, and the previous plan is back." : "Not kept. The previous plan returns when the 30 seconds are over.")+
         " Your drawing is still here. "+(err.message||err));
       else if(!keep) msg("Home Assistant didn’t confirm this. The previous plan returns within 30 seconds of the start of the trial.");
       else {
-        const text=await this._unclear(request,"the live layout","live_revision",this._trialLive);
+        const text=await this._unclear(request,"the live layout","live_revision",this._trialLive,
+          ...(err.code==="expired" ? ["The trial had already ended"] : []));
         if(text) msg(text+" Your drawing is still here.");
       }
     }

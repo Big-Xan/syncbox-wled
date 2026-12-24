@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -63,16 +64,17 @@ def _marker(hass, entry_id: str) -> Store:
 def _notes(hass, entry_id: str) -> dict:
     """What was learned since Home Assistant started.
 
-    combined: the combined file was seen. marked: so was its marker. pending: the write that could not be checked.
+    combined: the combined file was seen. marked: so was its marker. pending: the write the lights don't follow yet,
+    and the live layout that was sent with it.
     """
     return hass.data.setdefault((DOMAIN, "files"), {}).setdefault(
         entry_id, {"combined": False, "marked": False, "pending": None})
 
 
 def is_pending(hass, entry_id: str, state: dict) -> bool:
-    """Whether this is the change that could not be checked when it was made."""
+    """Whether this is our own unfinished change, with exactly the live layout it was meant to have."""
     pending = _notes(hass, entry_id)["pending"]
-    return pending is not None and state.get("write") == pending
+    return pending is not None and all(state.get(key) == value for key, value in pending.items())
 
 
 def settled(hass, entry_id: str) -> None:
@@ -168,7 +170,9 @@ async def async_save_state(hass, entry_id: str, state: dict) -> None:
     if not _is_state(state):  # data from an older version; once written, it would be refused as damaged
         raise LayoutStorageError("One of the layouts from an earlier version can't be used. Nothing was changed.")
     state["write"] = uuid4().hex
-    problem = None
+    notes, problem = _notes(hass, entry_id), None
+    # Noted before writing, and until the lights follow: whatever interrupts this, the next read knows what to expect.
+    notes["pending"] = copy.deepcopy({key: state[key] for key in ("write", "live_version", "live")})
     try:
         await _store(hass, entry_id).async_save(state)
     except Exception as err:  # noqa: BLE001 - an error doesn't prove that nothing was written; the file does
@@ -181,11 +185,11 @@ async def async_save_state(hass, entry_id: str, state: dict) -> None:
         except Exception as err:  # noqa: BLE001
             problem = err
     else:
-        _notes(hass, entry_id)["pending"] = state["write"]
         raise LayoutUnconfirmedError("Home Assistant could not check whether the change was saved. See its log.") from problem
-    if stored is None and _notes(hass, entry_id)["combined"]:
-        raise _damaged(entry_id, "missing") from problem
     if not isinstance(stored, dict) or stored.get("write") != state["write"]:
+        notes["pending"] = None
+        if stored is None and notes["combined"]:
+            raise _damaged(entry_id, "missing") from problem
         raise LayoutStorageError("Home Assistant could not save the change. Check its free disk space and log.") from problem
     await _mark_combined(hass, entry_id)
 
