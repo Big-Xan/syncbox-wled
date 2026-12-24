@@ -123,7 +123,7 @@ class LightOutput(OutputBase):
         rgb = sample(zones, cols, rows, *self.room) if self.room else average(zones, self._cells)
         peak = max(rgb)
         norm = tuple(int(v * 255 / peak) for v in rgb) if peak > 0 else (255, 255, 255)
-        bri = max(10, min(255, int(peak * brightness)))
+        bri = max(1, min(255, int(max(10, peak) * brightness)))
         if self._last_sent:
             (pc, pb) = self._last_sent
             if max(abs(a - b) for a, b in zip(norm, pc)) < 6 and abs(bri - pb) < 6 and now - self._last_send < 5:
@@ -139,6 +139,7 @@ class LightOutput(OutputBase):
             self._call("light", "turn_on", {"entity_id": white, "brightness": bri, "transition": self.transition})
 
     async def stop(self) -> None:
+        self._last_sent = None  # send the colour again after a restart, even if it hasn't changed
         if self._active and self.restore:
             await self.hass.services.async_call("scene", "turn_on", {"entity_id": f"scene.{self._scene}"})
         self._active = False
