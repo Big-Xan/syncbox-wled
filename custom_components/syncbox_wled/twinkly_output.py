@@ -19,7 +19,7 @@ import time
 
 import aiohttp
 
-from .outputs import OutputBase
+from .outputs import HIGHLIGHT, IDENTIFY_FOR, OutputBase
 from .roommap import sample, sample_cells, to_uv
 
 _LOGGER = logging.getLogger(__name__)
@@ -187,6 +187,8 @@ class TwinklyOutput(OutputBase):
             _LOGGER.debug("Twinkly %s: restoring mode failed: %s", self.host, err)
 
     def close(self) -> None:
+        if self._flash:
+            self._flash.cancel()
         if self._tx:
             self._tx.close()
 
@@ -246,8 +248,27 @@ class TwinklyOutput(OutputBase):
         self._last_send = now
         data = self.render(zones, cols, rows, brightness)
         if pulse := self.pulse(now):
-            pixel = bytes(int(v * brightness * pulse) for v in (255, 235, 186)) + bytes(max(0, self._bpl - 3))
-            data = pixel * (len(data) // self._bpl)
+            data = self._highlight(brightness * pulse)
+        self._send(data)
+
+    def _highlight(self, brightness: float) -> bytes:
+        return (bytes(int(v * brightness) for v in HIGHLIGHT) + bytes(max(0, self._bpl - 3))) * (
+            self.led_count or len(self.coords))
+
+    async def _run_flash(self) -> None:
+        if not self.active and not self._busy:
+            await self._start()
+            self.identify_until = time.monotonic() + IDENTIFY_FOR  # logging in took a while
+        try:
+            while self.active and not self.live and (pulse := self.pulse(time.monotonic())):
+                self._last_data = time.monotonic()
+                self._send(self._highlight((self.brightness or 100) / 100 * pulse))
+                await asyncio.sleep(1 / FPS)
+        finally:
+            if not self.live:
+                await self.stop()
+
+    def _send(self, data: bytes) -> None:
         if self._tx is None:
             self._tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self._tx.setblocking(False)

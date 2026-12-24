@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
@@ -23,10 +24,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 
 from .discovery import wled_names
+from .hue_stream import HueStreamError
 from .layout_store import (
     BACKUP_TITLES, PREVIOUS_TITLE, LayoutDamagedError, LayoutStoreError, async_load_state, async_save_state, describe,
     is_pending, new_version, replace_live, same_plan, settled,
 )
+from .outputs import IDENTIFY_FOR
 from .regions import LayoutError, parse_segments, region_cells
 from .roommap import segment_plan, strip_sources, validate_plan, ring_source
 from .const import (
@@ -219,7 +222,7 @@ async def _register_card(hass: HomeAssistant) -> None:
     lovelace = hass.data.get("lovelace")
     resources = (lovelace.get("resources") if isinstance(lovelace, dict)
                  else getattr(lovelace, "resources", None))
-    url = f"{CARD_URL}?v=0.6.4b12"
+    url = f"{CARD_URL}?v=0.6.4b13"
     try:
         if resources is not None:
             if hasattr(resources, "async_get_info"):
@@ -848,27 +851,32 @@ async def ws_trial(hass, connection, msg):
     vol.Optional("first"): int, vol.Optional("last"): int, vol.Optional("section"): bool,
 })
 @websocket_api.require_admin
-@callback
-def ws_identify(hass, connection, msg):
-    """Only modify frames already going to the selected output."""
+@websocket_api.async_response
+async def ws_identify(hass, connection, msg):
+    """Highlight a light in the running stream or, without one, on its own. No switch or setting changes."""
     entry = _entry(hass, msg["entry_id"])
-    engine = entry.runtime_data if entry else None
-    output = engine.output(msg["output"]) if engine else None
-    if (not output or not engine.streaming or not engine.enabled or not output.enabled
-            or output.idle or not engine.level(msg["output"])):
-        connection.send_error(msg["id"], "inactive", "Identify works on lights currently syncing.")
+    output = entry.runtime_data.output(msg["output"]) if entry else None
+    if not output:
+        connection.send_error(msg["id"], "inactive", "This light isn’t connected to the box any more.")
+        return
+    leds = (msg["first"], msg["last"]) if "first" in msg and "last" in msg else None
+    section = msg.get("section", False)
+    if section and (not hasattr(output, "mapper") or not leds or not 0 <= leds[0] <= leds[1] < output.led_count):
+        connection.send_error(msg["id"], "invalid", "Check this strip’s first and last LED numbers.")
         return
     if hasattr(output, "config_id"):
         channels = set(msg.get("channels", []))
-        if not output.active or not channels or not channels.issubset(output._channels):
+        if not channels or output.live and not (output.active and channels.issubset(output._channels)):
             connection.send_error(msg["id"], "inactive", "Choose a light in the active Hue area.")
             return
         output.identify_channels = channels
-    output.identify_range = (msg["first"], msg["last"]) if "first" in msg and "last" in msg else None
-    output.check_section = msg.get("section", False)
-    if output.check_section and (not hasattr(output, "mapper") or not output.identify_range or
-                                 not 0 <= msg["first"] <= msg["last"] < output.led_count):
-        connection.send_error(msg["id"], "invalid", "Check this strip’s first and last LED numbers.")
-        return
-    output.identify_until = time.monotonic() + (4 if output.check_section else .85)
+    output.identify_range, output.check_section = leds, section
+    output.identify_until = time.monotonic() + (4 if section else IDENTIFY_FOR)
+    if not output.live:
+        try:
+            await output.flash()
+        except (HueStreamError, aiohttp.ClientError, TimeoutError, KeyError) as err:
+            _LOGGER.debug("Could not identify %s: %s", output.title, err)
+            connection.send_error(msg["id"], "inactive", "The Hue bridge didn’t flash this light. Try again.")
+            return
     connection.send_result(msg["id"])

@@ -117,7 +117,7 @@ Expand **Sync options → Advanced** to adjust the selected box. These are the e
 
 **Guided setup** walks through placement, screen zones and balancing. For a ring or frame choose **Wall** to open the tilted view during setup. **Finish** closes the guide. Choose **Save this layout** or **Apply to lights** separately.
 
-**Brightness balance** shows each placed Hue lamp or gradient strip and one level per other output. Strips on a single WLED controller share a level. Set a Hue lamp to 0% to send black, or another output to 0% to skip it. Output switches and master brightness still apply. **Identify on tap** briefly highlights a syncing light.
+**Brightness balance** shows each placed Hue lamp or gradient strip and one level per other output. Strips on a single WLED controller share a level. Set a Hue lamp to 0% to send black, or another output to 0% to skip it. Output switches and master brightness still apply. **Identify on tap** makes a light flash briefly, whether **Screen sync** is on or off. With sync off, the light then goes back to what it was doing. A WLED strip can stay dark for a few seconds first. Without sync, the Hue bridge does the flashing, so a gradient strip flashes as a whole.
 
 ![Brightness balance showing each light, its sampled colours and its level](images/brightness-balance.png)
 
@@ -176,7 +176,7 @@ alternate ranges and selected cells in the room record. No room edit changes the
 * For a ring choose **Circle or oval**, **Flat** or **Wall**, a start side and a direction. Horizontal and vertical gradients mirror across the ring. **Around the ring** follows its circumference.
 * Choose **Frame** for a square. Clear **Keep square** for a rectangle. Drag a corner to resize or enter dimensions. Select a start corner and direction. Use **Restore path** to return to the previous strip path.
 * For a bent strip choose **Draw strip**. Tap the first LED, each bend, then the last LED. **Finish strip** leaves the ends apart. Tap the first point to close the shape.
-* **Check LED lengths** estimates sides by distance. Adjust each side in order. The last uses the remaining LEDs. White marks the start, mint marks the side and orange marks the end. With sync already running, **Test on WLED** highlights the range for four seconds when adjusted or when you press **Highlight**.
+* **Check LED lengths** estimates sides by distance. Adjust each side in order. The last uses the remaining LEDs. White marks the start, mint marks the side and orange marks the end. **Test on WLED** highlights the range for four seconds when adjusted or when you press **Highlight**.
 * **Add another strip on …** uses the same WLED controller. Enter the first and last LED numbers for a separate strip or part of one. Overlapping overrides use the last mapped strip.
 
 | Create a frame | Draw bends | Check LED lengths |

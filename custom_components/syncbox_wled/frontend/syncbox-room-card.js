@@ -725,6 +725,7 @@ class SyncBoxRoomCard extends HTMLElement {
           </div>
           <div id="scene" role="tabpanel"><svg id="plan"></svg></div>
           <div class="below"><div class="hint" id="hint"></div><label class="chk"><input id="identify" type="checkbox"> Identify on tap</label></div>
+          <div id="identifyMsg" class="muted" role="status"></div>
           <div id="devices" aria-label="Lights on plan"></div>
           <details id="mixFold"><summary>Brightness balance<span class="summary-note">This layout</span></summary>
             <div class="balance-head"><span>Light</span><span>Zones</span><span>Brightness</span></div>
@@ -816,7 +817,7 @@ class SyncBoxRoomCard extends HTMLElement {
     $("identify").checked=this._identify;
     $("identify").onchange=e=>{
       this._identify=e.target.checked;
-      $("layoutMsg").textContent=this._identify ? "Tap a syncing light to briefly highlight it." : "";
+      $("identifyMsg").textContent=this._identify ? "Tap a light to make it flash. Sync can be on or off." : "";
     };
     this.shadowRoot.querySelector(".tabs").onkeydown=e=>{
       if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key)) return;
@@ -1408,8 +1409,9 @@ class SyncBoxRoomCard extends HTMLElement {
         command.last=Math.min(command.last,ids[pt]+4);
       }
     }
-    try {await this._hass.callWS(command);}
-    catch(err){if(this._entryId===command.entry_id) this.shadowRoot.getElementById("layoutMsg").textContent=err.message;}
+    const msg=text=>{if(this._entryId===command.entry_id) this.shadowRoot.getElementById("identifyMsg").textContent=text};
+    try {await this._hass.callWS(command); msg("");}
+    catch(err){msg(err.message);}
   }
 
   _calibrate(o){
@@ -1447,7 +1449,7 @@ class SyncBoxRoomCard extends HTMLElement {
         <input type="range" aria-label="Adjust length" id="lengthBar" min="1" max="${max}" value="${count}">`}
       <div class="tools"><label class="chk"><input type="checkbox" id="physical" ${check.physical?"checked":""}> Test on WLED</label>
         <button id="shine">Highlight</button><button id="doneChecking">Done</button></div>
-      <div class="muted" id="checkHint">Green marks this side. White starts it, orange ends it. WLED tests last 4 seconds during sync.</div>`;
+      <div class="muted" id="checkHint">Green marks this side. White starts it, orange ends it. WLED tests last 4 seconds.</div>`;
     const get=id=>el.querySelector("#"+id);
     const display=()=>{
       const stop=points[i+1].led-Number(i<last);

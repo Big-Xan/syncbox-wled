@@ -228,6 +228,7 @@ class SyncEngine:
         for o in self.outputs:
             level = self.level(o.subentry_id)
             live = bool(sending and o.enabled and not o.idle and level and not self._changing)
+            o.live = live
             try:
                 o.update(zones, cols, rows, self.balance * self.brightness / 100.0 * o.brightness / 100.0 * level / 100, live)
             except Exception:  # noqa: BLE001 - one bad output must not stop the others

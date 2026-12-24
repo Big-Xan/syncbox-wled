@@ -8,7 +8,7 @@ import time
 import aiohttp
 
 from .hue_stream import HueStream, HueStreamError
-from .outputs import OutputBase
+from .outputs import HIGHLIGHT, OutputBase
 from .protocol import RGB
 from .regions import average, region_cells
 from .roommap import sample_source
@@ -66,6 +66,7 @@ class HueOutput(OutputBase):
         self.expected = {}
         self.members = {}
         self.identify_channels = set()
+        self._devices: dict[str, str] = {}  # entertainment service -> its device
         self.channel_info: list[dict] = []  # for the room card: id, name, Hue position
         self._pending: asyncio.Task | None = None
         self._last_send = 0.0
@@ -88,6 +89,25 @@ class HueOutput(OutputBase):
         self._live_strips = strip_groups(channels)
         self.members, self.positions, self._channels = members, positions, mapped
         self._refresh_after = time.monotonic() + 30
+
+    async def flash(self) -> None:
+        """Let the bridge blink the lamps. Starting a stream for this would turn the rest of the area black.
+
+        The bridge blinks whole lamps, so a gradient strip can't show a single segment this way.
+        """
+        if self.active or self._pending:
+            await self.stop()
+        channels = self.channel_info or await self.fetch_channels()
+        services = {m["service"]["rid"] for c in channels if c["channel"] in self.identify_channels for m in c["members"]}
+        devices = {self._devices[rid] for rid in services if rid in self._devices}
+        if not devices:
+            raise HueStreamError("lamp not found")
+        for device in devices:
+            async with self._session.put(f"https://{self.host}/clip/v2/resource/device/{device}", ssl=False,
+                                         json={"identify": {"action": "identify"}},
+                                         headers={"hue-application-key": self._app_key},
+                                         timeout=aiohttp.ClientTimeout(total=5)) as r:
+                r.raise_for_status()
 
     async def _refresh_positions(self):
         """Read positions without starting or interrupting an entertainment stream."""
@@ -170,7 +190,7 @@ class HueOutput(OutputBase):
                 r, c = channel_zone(x, z, cols, rows)
                 v = zones[r * cols + c]
             if ch in self.identify_channels and (pulse := self.pulse(now)):
-                v = tuple(c*pulse for c in (255, 235, 186))
+                v = tuple(c*pulse for c in HIGHLIGHT)
             gain = self.gains.get(ch, 100) / 100 if matched else 1
             frame[ch] = tuple(min(255, int(v[i] * brightness * gain)) for i in range(3))  # type: ignore[assignment]
         try:
@@ -193,6 +213,7 @@ class HueOutput(OutputBase):
             for dev in devices:
                 for svc in dev.get("services", []):
                     if svc["rtype"] == "entertainment":
+                        self._devices[svc["rid"]] = dev["id"]
                         names[svc["rid"]] = dev["metadata"]["name"]
             self.channel_info = [{
                 "channel": c["channel_id"], "members": c.get("members", []),

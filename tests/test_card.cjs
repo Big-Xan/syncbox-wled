@@ -387,3 +387,13 @@ test("the end of a trial is compared with the live layout", () => {
     assert.equal(c._trial, null);
   }
 });
+
+test("Identify says why nothing flashed, next to its switch", async () => {
+  for (const fails of [true, false]) {
+    const {c, fields} = liveCard({_identify:true});
+    fields.identifyMsg = {textContent:"Tap a light to make it flash."};
+    c._hass = {callWS: async () => { if (fails) throw {code:"inactive", message:"This light isn’t connected."}; }};
+    await c._pulse({output:"lamp", kind:"point"});
+    assert.equal(fields.identifyMsg.textContent, fails ? "This light isn’t connected." : "");
+  }
+});

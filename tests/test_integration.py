@@ -1939,3 +1939,110 @@ async def test_a_failed_placement_is_tried_again(room_box):
         assert (await send("save", room=changed))["success"]
     assert lamp.room == before
     assert (await send("get"))["success"] and lamp.room != before
+
+
+async def test_identify_without_sync(hass, hass_ws_client):
+    """A light flashes by itself, goes back to what it was doing, and no switch changes."""
+    wled = {"data": {"host": "127.0.0.1", "led_count": 10, "mode": "segments", "segments": "0-9 all"},
+            "subentry_type": "wled", "title": "Strip", "unique_id": None}
+    async with _box(hass, hass_ws_client, LAMP, wled) as (entry, send, _, _plan):
+        engine = entry.runtime_data
+        lamp, strip = engine.outputs
+        engine.enabled = lamp.enabled = False
+        calls = []
+        for domain, service in (("scene", "create"), ("scene", "turn_on"), ("light", "turn_on")):
+            hass.services.async_register(domain, service, lambda c: calls.append((c.domain, c.service, dict(c.data))))
+        with patch("custom_components.syncbox_wled.outputs.IDENTIFY_FOR", .05):
+            assert (await send("identify", output=lamp.subentry_id))["success"]
+            await lamp._flash
+        assert [c[:2] for c in calls] == [("scene", "create"), ("light", "turn_on"), ("scene", "turn_on")]
+        assert calls[0][2]["snapshot_entities"] == ["light.one"]
+        assert calls[2][2]["entity_id"] == "scene." + calls[0][2]["scene_id"]
+
+        frames = []
+        strip._send = lambda data: frames.append(bytes(data))
+        assert (await send("identify", output=strip.subentry_id, first=2, last=4))["success"]
+        await strip._flash
+        assert frames[0][:6] == bytes(6) and max(frames[0][6:15]) > 200 and frames[0][15:] == bytes(15)
+        assert frames[-1] == bytes(30)
+        count = len(frames)
+        await asyncio.sleep(.1)
+        assert len(frames) == count and not engine.enabled and not lamp.enabled and not engine.trial
+        assert (await send("identify", output=strip.subentry_id, section=True, first=5, last=10))["error"]["code"] == "invalid"
+        assert (await send("identify", output="gone"))["error"]["code"] == "inactive"
+
+
+async def test_sync_waits_for_a_flash_to_end(hass, room_box):
+    """Otherwise the flash would be what sync restores later."""
+    entry, _, _, _ = room_box
+    lamp, calls = entry.runtime_data.outputs[0], []
+    for domain, service in (("scene", "create"), ("scene", "turn_on"), ("light", "turn_on")):
+        hass.services.async_register(domain, service, lambda c: calls.append((c.domain, c.service)))
+    with patch("custom_components.syncbox_wled.outputs.IDENTIFY_FOR", .05):
+        await lamp.flash()
+        await asyncio.sleep(0)
+        lamp.update([[9, 9, 9]] * 24, 6, 4, 1, True)
+        assert not lamp._active
+        await lamp._flash
+    lamp.update([[9, 9, 9]] * 24, 6, 4, 1, True)
+    await hass.async_block_till_done()
+    assert calls == [("scene", "create"), ("light", "turn_on"), ("scene", "turn_on")] + [("scene", "create"), ("light", "turn_on")]
+
+
+@pytest.mark.parametrize("answers", [True, False])
+async def test_hue_identify_without_sync_starts_no_stream(hue_box, answers):
+    from custom_components.syncbox_wled.hue_output import HueOutput
+    entry, send, _, _ = hue_box
+    out, puts = entry.runtime_data.outputs[1], []
+
+    class Reply:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        def raise_for_status(self):
+            if not answers:
+                raise TimeoutError
+
+    class Session:
+        def put(self, url, **kwargs):
+            puts.append((url.rsplit("/", 2)[-2:], kwargs["json"]))
+            return Reply()
+
+    out._session = Session()
+    out.channel_info = [{"channel": i, "members": [{"service": {"rid": f"ent{i}"}}]} for i in range(3)]
+    out._devices = {f"ent{i}": f"dev{i}" for i in range(3)}
+    with patch.object(HueOutput, "_start", side_effect=AssertionError("no stream")):
+        reply = await send("identify", output=out.subentry_id, channels=[1])
+    assert puts == [(["device", "dev1"], {"identify": {"action": "identify"}})]
+    assert reply["success"] if answers else reply["error"]["code"] == "inactive"
+    assert (await send("identify", output=out.subentry_id, channels=[7]))["error"]["code"] == "inactive" and len(puts) == 1
+
+
+async def test_twinkly_identify_gives_the_tree_its_mode_back():
+    from custom_components.syncbox_wled import twinkly_output as tw
+    out = tw.TwinklyOutput("t", "Tree", None, "192.0.2.30")
+    modes, frames = ["off"], []
+
+    class Api:
+        token = "AAAAAAAAAAA="
+
+        async def gestalt(self):
+            return {"number_of_led": 4}
+
+        async def layout(self):
+            return None
+
+        async def mode(self):
+            return modes[-1]
+
+        async def set_mode(self, mode):
+            modes.append(mode)
+
+    out.api, out._send = Api(), frames.append
+    with patch.object(tw, "IDENTIFY_FOR", .05):
+        await out.flash()
+        await out._flash
+    assert modes == ["off", "rt", "off"] and frames and len(frames[0]) == 12 and not out.active
