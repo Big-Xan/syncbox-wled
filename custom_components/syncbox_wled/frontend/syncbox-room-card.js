@@ -817,7 +817,7 @@ class SyncBoxRoomCard extends HTMLElement {
     $("identify").checked=this._identify;
     $("identify").onchange=e=>{
       this._identify=e.target.checked;
-      $("identifyMsg").textContent=this._identify ? "Tap a light to make it flash. Sync can be on or off." : "";
+      $("identifyMsg").textContent=this._identify ? "Tap a light to make it flash. Without sync, only WLED and Hue lights can." : "";
     };
     this.shadowRoot.querySelector(".tabs").onkeydown=e=>{
       if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key)) return;

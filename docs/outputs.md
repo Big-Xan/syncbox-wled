@@ -113,4 +113,4 @@ integration, so keep the rate modest:
 | Screen region | `all` | Which part of the screen to follow |
 | Updates per second | 2 | Higher rates can flood Zigbee and cloud lights |
 | Fade time | 0.5 s | Transition per update |
-| Restore when sync stops | on | Asks the lights to return to the state they last reported before sync |
+| Restore when sync stops | on | Tries to return the lights to the state Home Assistant recorded when sync started |

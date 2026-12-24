@@ -45,6 +45,8 @@ def member_key(channel):
 
 
 class HueOutput(OutputBase):
+    flashes_alone = True
+
     def __init__(self, subentry_id: str, title: str, session: aiohttp.ClientSession, host: str, app_key: str,
                  client_key: str, config_id: str, overrides: dict[int, str] | None = None) -> None:
         super().__init__(subentry_id, title)

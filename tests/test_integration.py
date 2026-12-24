@@ -18,7 +18,7 @@ from homeassistant import config_entries  # noqa: E402
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from homeassistant.exceptions import HomeAssistantError  # noqa: E402
-from homeassistant.helpers import config_validation as cv, entity_registry as er  # noqa: E402
+from homeassistant.helpers import entity_registry as er  # noqa: E402
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service  # noqa: E402
 
 from custom_components.syncbox_wled.const import DOMAIN  # noqa: E402
@@ -138,8 +138,8 @@ async def test_stream_segments_and_lights(hass):
     wled.bind(("127.0.0.1", 4048))
     wled.setblocking(False)
     turn_on = async_mock_service(hass, "light", "turn_on")
-    restore = async_mock_service(hass, "light", "turn_off")
-    hass.states.async_set("light.lamp", "off", {"supported_color_modes": ["rgb"]})
+    snap = async_mock_service(hass, "scene", "create")
+    restore = async_mock_service(hass, "scene", "turn_on")
 
     entry = MockConfigEntry(domain=DOMAIN, version=2, unique_id=DOMAIN, data={}, subentries_data=[
         {"data": {"host": "127.0.0.1", "led_count": 120, "mode": "segments",
@@ -167,7 +167,7 @@ async def test_stream_segments_and_lights(hass):
     # solid preset: every lit LED carries the same dominant colour
     px = got[10:]
     assert px[0:3] == px[357:360] and max(px[0:3]) > 0
-    assert not restore
+    assert snap and snap[0].data["snapshot_entities"] == ["light.lamp"]
     assert turn_on and turn_on[-1].data["entity_id"] == ["light.lamp"]
     assert len(turn_on) <= 4  # rate-limited and de-duplicated, not 40 calls
 
@@ -180,7 +180,7 @@ async def test_stream_segments_and_lights(hass):
     master = _uid_entity(hass, "switch", f"{entry.entry_id}_sync")
     await hass.services.async_call("switch", "turn_off", {"entity_id": master}, blocking=True)
     await hass.async_block_till_done()
-    assert restore and restore[0].data["entity_id"] == ["light.lamp"]
+    assert restore
     while True:
         try:
             wled.recv(2000)
@@ -840,7 +840,6 @@ async def test_layout_trial_and_selector(hass, hass_ws_client):
     ws = await hass_ws_client(hass)
     engine = entry.runtime_data
     sid = next(iter(entry.subentries))
-    hass.states.async_set("light.one", "off", {"supported_color_modes": ["rgb"]})
     original = engine.room
     draft = {**original, "levels":{sid:60}}
     seq = 0
@@ -865,7 +864,9 @@ async def test_layout_trial_and_selector(hass, hass_ws_client):
         assert engine.level(sid)==60 and await async_load_room(hass,entry.entry_id)==original
         await send("trial", token=trial["token"], keep=False)
         assert engine.level(sid)==100
-        await send("identify", output=sid)
+        with patch.object(engine, "_tick"):
+            engine.output(sid).live = True
+            await send("identify", output=sid)
         assert engine.output(sid).identify_until > 0
         await send("save", room=draft, trial=True)
         engine.trial["timer"]._callback()
@@ -1943,25 +1944,13 @@ async def test_a_failed_placement_is_tried_again(room_box):
 
 
 async def test_identify_without_sync(hass, hass_ws_client):
-    """A light flashes by itself, goes back to what it was doing, and no switch changes."""
+    """A strip flashes by itself, goes back to what it was doing, and no switch changes."""
     wled = {"data": {"host": "127.0.0.1", "led_count": 10, "mode": "segments", "segments": "0-9 all"},
             "subentry_type": "wled", "title": "Strip", "unique_id": None}
     async with _box(hass, hass_ws_client, LAMP, wled) as (entry, send, _, _plan):
         engine = entry.runtime_data
         lamp, strip = engine.outputs
         engine.enabled = lamp.enabled = False
-        calls = []
-        hass.states.async_set("light.one", "on", {
-            "supported_color_modes": ["color_temp", "xy"], "color_mode": "color_temp", "color_temp_kelvin": 2700,
-            "brightness": 72, "rgb_color": (255, 167, 87), "xy_color": (.526, .387)})
-        hass.services.async_register("light", "turn_on", lambda c: calls.append(dict(c.data)))
-        with patch("custom_components.syncbox_wled.outputs.IDENTIFY_FOR", .05):
-            assert (await send("identify", output=lamp.subentry_id))["success"]
-            await lamp._flash
-        assert calls == [
-            {"entity_id": ["light.one"], "rgb_color": [255, 235, 186], "brightness": 255, "transition": 0},
-            {"entity_id": ["light.one"], "color_temp_kelvin": 2700, "brightness": 72}]
-
         frames = []
         strip._send = lambda data: frames.append(bytes(data))
         assert (await send("identify", output=strip.subentry_id, first=2, last=4))["success"]
@@ -1973,24 +1962,6 @@ async def test_identify_without_sync(hass, hass_ws_client):
         assert len(frames) == count and not engine.enabled and not lamp.enabled and not engine.trial
         assert (await send("identify", output=strip.subentry_id, section=True, first=5, last=10))["error"]["code"] == "invalid"
         assert (await send("identify", output="gone"))["error"]["code"] == "inactive"
-
-
-async def test_sync_waits_for_a_flash_to_end(hass, room_box):
-    """Otherwise the flash would be what sync restores later."""
-    entry, _, _, _ = room_box
-    lamp, calls = entry.runtime_data.outputs[0], []
-    hass.states.async_set("light.one", "off", {"supported_color_modes": ["rgb"]})
-    for service in ("turn_on", "turn_off"):
-        hass.services.async_register("light", service, lambda c: calls.append(c.service))
-    with patch("custom_components.syncbox_wled.outputs.IDENTIFY_FOR", .05):
-        await lamp.flash()
-        await asyncio.sleep(0)
-        lamp.update([[9, 9, 9]] * 24, 6, 4, 1, True)
-        assert not lamp._active
-        await lamp._flash
-    lamp.update([[9, 9, 9]] * 24, 6, 4, 1, True)
-    await hass.async_block_till_done()
-    assert calls == ["turn_on", "turn_off", "turn_on"]
 
 
 @pytest.mark.parametrize("answers", [True, False])
@@ -2025,130 +1996,13 @@ async def test_hue_identify_without_sync_starts_no_stream(hue_box, answers):
     assert (await send("identify", output=out.subentry_id, channels=[7]))["error"]["code"] == "inactive" and len(puts) == 1
 
 
-async def test_twinkly_identify_gives_the_tree_its_mode_back():
-    from custom_components.syncbox_wled import twinkly_output as tw
-    out = tw.TwinklyOutput("t", "Tree", None, "192.0.2.30")
-    modes, frames = ["off"], []
-
-    class Api:
-        token = "AAAAAAAAAAA="
-
-        async def gestalt(self):
-            return {"number_of_led": 4}
-
-        async def layout(self):
-            return None
-
-        async def mode(self):
-            return modes[-1]
-
-        async def set_mode(self, mode):
-            modes.append(mode)
-
-    out.api, out._send = Api(), frames.append
-    with patch.object(tw, "IDENTIFY_FOR", .05):
-        await out.flash()
-        await out._flash
-    assert modes == ["off", "rt", "off"] and frames and len(frames[0]) == 12 and not out.active
-
-
 GREY = [[90, 90, 90]] * 24
-
-
-@asynccontextmanager
-async def _slow_lamp(hass, hass_ws_client):
-    """A lamp that starts off and takes a moment to obey, behind the real scene services."""
-    from homeassistant.setup import async_setup_component
-    on = {"supported_color_modes": ["rgb"], "color_mode": "rgb"}
-    async with _box(hass, hass_ws_client, LAMP) as (entry, send, _, _plan):
-        for service in ("create", "turn_on"):
-            hass.services.async_remove("scene", service)
-        assert await async_setup_component(hass, "scene", {})
-        await hass.async_block_till_done()
-
-        async def turn_on(call):
-            hass.states.async_set("light.one", "on", {**on, "brightness": call.data.get("brightness", 255),
-                                                      "rgb_color": call.data.get("rgb_color", (255, 255, 255))})
-
-        async def turn_off(_call):
-            await asyncio.sleep(.09)
-            hass.states.async_set("light.one", "off", {"supported_color_modes": ["rgb"]})
-
-        hass.services.async_register("light", "turn_on", turn_on)
-        hass.services.async_register("light", "turn_off", turn_off)
-        hass.states.async_set("light.one", "off", {"supported_color_modes": ["rgb"]})
-        yield entry, send
 
 
 async def _until(done, seconds=5):
     async with asyncio.timeout(seconds):
         while not done():
             await asyncio.sleep(.01)
-
-
-def _flashing(lamp):
-    return lamp._flash is not None and not lamp._flash.done()
-
-
-@pytest.mark.parametrize("released", [False, True])
-async def test_identify_after_tv_colours_leaves_an_off_lamp_off(hass, hass_ws_client, released):
-    """The flash must not remember a TV colour that sync is still taking off the lamp."""
-    async with _slow_lamp(hass, hass_ws_client) as (entry, send):
-        lamp = entry.runtime_data.outputs[0]
-        await entry.runtime_data.stop()
-        lamp._closed = False
-        lamp.live = False
-        lamp.update(GREY, 6, 4, 1, True)
-        await _until(lambda: hass.states.get("light.one").attributes.get("brightness") == 90)
-        if released:  # sync gives the lamp back by itself, and the tap comes right after
-            lamp._last_live -= 6
-            lamp.update(GREY, 6, 4, 1, False)
-        assert (await send("identify", output=lamp.subentry_id))["success"]
-        await _until(lambda: hass.states.get("light.one").attributes.get("brightness") == 255)
-        await _until(lambda: not _flashing(lamp))
-        await asyncio.sleep(.2)
-        assert hass.states.get("light.one").state == "off"
-
-
-@pytest.mark.parametrize("then", ["tap", "sync"])
-async def test_reload_during_a_flash_leaves_an_off_lamp_off(hass, hass_ws_client, then):
-    async with _slow_lamp(hass, hass_ws_client) as (entry, send):
-        old = entry.runtime_data.outputs[0]
-        await send("identify", output=old.subentry_id)
-        await _until(lambda: hass.states.get("light.one").state == "on")
-        assert await hass.config_entries.async_reload(entry.entry_id)
-        assert not _flashing(old) and hass.states.get("light.one").state == "off"
-        lamp = entry.runtime_data.outputs[0]
-        assert lamp is not old
-        if then == "tap":
-            await send("identify", output=lamp.subentry_id)
-            await _until(lambda: hass.states.get("light.one").state == "on")
-            await _until(lambda: not _flashing(lamp))
-        else:
-            await entry.runtime_data.stop()
-            lamp.update(GREY, 6, 4, 1, True)
-            await _until(lambda: hass.states.get("light.one").state == "on")
-            await lamp.stop()
-        await asyncio.sleep(.2)
-        assert hass.states.get("light.one").state == "off"
-
-
-async def test_sync_starting_during_a_flash_still_ends_with_the_lamp_off(hass, hass_ws_client):
-    async with _slow_lamp(hass, hass_ws_client) as (entry, send):
-        lamp = entry.runtime_data.outputs[0]
-        await send("identify", output=lamp.subentry_id)
-        await _until(lambda: hass.states.get("light.one").state == "on")
-        entry.runtime_data._task.cancel()
-
-        def synced():
-            lamp.update(GREY, 6, 4, 1, True)
-            return hass.states.get("light.one").attributes.get("brightness") == 90
-
-        await _until(synced)
-        assert not _flashing(lamp)
-        await lamp.stop()
-        await asyncio.sleep(.2)
-        assert hass.states.get("light.one").state == "off"
 
 
 class _Bridge:
@@ -2245,345 +2099,6 @@ def _tree(mode="off"):
     return out, modes, frames
 
 
-@pytest.mark.parametrize("after", [.01, .03, .2, "restoring"])
-async def test_unloading_twinkly_during_a_flash_gives_its_mode_back(after):
-    out, modes, _ = _tree()
-    await out.flash()
-    if after == "restoring":
-        await _until(lambda: out.active)
-        await _until(lambda: not out.active)
-    else:
-        await asyncio.sleep(after)
-    await out.stop()
-    out.close()
-    await asyncio.sleep(.1)
-    assert modes[-1] == "off" and not out.active and out._flash.done()
-    await out.flash()
-    assert out._flash.done()
-
-
-async def test_twinkly_sync_and_taps_wait_for_the_mode_to_be_given_back():
-    out, modes, frames = _tree()
-    await out.flash()
-    await _until(lambda: out.active)
-    await _until(lambda: not out.active)
-    out.live = True
-    async with asyncio.timeout(3):
-        while not out.active or not frames or frames[-1][1] != 90:
-            out.update(GREY, 6, 4, 1, True)
-            await asyncio.sleep(.005)
-    assert modes == ["off", "rt", "off", "rt"] and all(mode == "rt" for mode, _ in frames)
-    out.live = False
-    await out.stop()
-    assert modes[-1] == "off"
-
-    await out.flash()
-    await _until(lambda: out.active)
-    await _until(lambda: not out.active)
-    count = len(frames)
-    out.identify_until = asyncio.get_running_loop().time() + .5
-    await out.flash()  # tapped again while the mode is being given back
-    await _until(lambda: out._flash.done())
-    assert len(frames) > count and modes[-1] == "off"
-
-
-async def test_twinkly_flash_leaves_someone_elses_realtime_mode_alone():
-    out, modes, frames = _tree("rt")
-    await out.flash()
-    await _until(lambda: out._flash.done())
-    assert frames and set(modes) == {"rt"} and not out.active
-
-
-class _LateLamps:
-    """Lamps that obey at once, but tell Home Assistant about it a moment later and in order."""
-
-    def __init__(self, hass, late=.12, own_context=True):
-        self.hass, self.late, self.own_context = hass, late, own_context
-        self.real, self.due = {}, 0
-        self.round = lambda data: data
-        for service in ("turn_on", "turn_off"):
-            hass.services.async_register("light", service, self._obey)
-
-    def _attributes(self, state, brightness, colour):
-        base = {"supported_color_modes": ["rgb"]}
-        return base if state == "off" else {**base, "color_mode": "rgb", "brightness": brightness, "rgb_color": colour}
-
-    def put(self, entity_id, brightness, colour=(10, 200, 30)):
-        """Someone else changes the lamp, and Home Assistant knows at once. None is off."""
-        state = "off" if brightness is None else "on"
-        self.real[entity_id] = brightness
-        self.hass.states.async_set(entity_id, state, self._attributes(state, brightness, colour))
-
-    async def _obey(self, call):
-        for entity_id in cv.ensure_list(call.data["entity_id"]):
-            on = call.service == "turn_on"
-            brightness = call.data.get("brightness", 200) if on else None
-            self.real[entity_id] = brightness
-            seen = self.round({"brightness": brightness, "colour": tuple(call.data.get("rgb_color", (255, 255, 255)))})
-            state = "on" if on else "off"
-            self.due += 1
-            self.hass.loop.call_later(self.late, self._report, entity_id, state,
-                                      self._attributes(state, seen["brightness"], seen["colour"]),
-                                      call.context if self.own_context else None)
-
-    def _report(self, entity_id, state, attributes, context):
-        self.due -= 1
-        self.hass.states.async_set(entity_id, state, attributes, context=context)
-
-    async def settled(self):
-        await _until(lambda: not self.due)
-        await asyncio.sleep(.02)
-
-
-@asynccontextmanager
-async def _late_box(hass, hass_ws_client, entities=("light.one",), **kwargs):
-    from homeassistant.setup import async_setup_component
-    lamp = {**LAMP, "data": {**LAMP["data"], "entity_id": list(entities)}}
-    async with _box(hass, hass_ws_client, lamp) as (entry, send, _, _plan):
-        for service in ("create", "turn_on"):
-            hass.services.async_remove("scene", service)
-        assert await async_setup_component(hass, "scene", {})
-        await hass.async_block_till_done()
-        lamps = _LateLamps(hass, **kwargs)
-        with patch("custom_components.syncbox_wled.outputs.IDENTIFY_FOR", .25), \
-                patch("custom_components.syncbox_wled.room.IDENTIFY_FOR", .25):
-            yield entry, send, lamps
-
-
-async def _tap(entry, send, wait=True):
-    lamp = entry.runtime_data.outputs[0]
-    assert (await send("identify", output=lamp.subentry_id))["success"]
-    if wait:
-        await _until(lambda: not _flashing(lamp))
-
-
-async def _sync(hass, entry, brightness=90):
-    """Send TV colours to the lamp, without the engine's own ticks in between."""
-    engine = entry.runtime_data
-    if engine._task:
-        engine._task.cancel()
-    lamp = engine.outputs[0]
-
-    def synced():
-        lamp.update(GREY, 6, 4, 1, True)
-        return hass.states.get(lamp.entity_ids[0]).attributes.get("brightness") == brightness
-
-    await _until(synced)
-    return lamp
-
-
-@pytest.mark.parametrize("own_context", [True, False])
-@pytest.mark.parametrize("before", [None, 72])
-@pytest.mark.parametrize("then", ["tap", "sync"])
-async def test_a_reload_never_remembers_a_flash_the_lamp_still_reports(hass, hass_ws_client, then, before, own_context):
-    async with _late_box(hass, hass_ws_client, own_context=own_context) as (entry, send, lamps):
-        lamps.put("light.one", before)
-        await _tap(entry, send, wait=False)
-        await _until(lambda: hass.states.get("light.one").attributes.get("brightness") == 255)
-        assert await hass.config_entries.async_reload(entry.entry_id)
-        assert lamps.real["light.one"] == before
-        assert hass.states.get("light.one").attributes["brightness"] == 255  # the old news
-        if then == "tap":
-            await _tap(entry, send)
-        else:
-            await (await _sync(hass, entry)).stop()
-        await lamps.settled()
-        assert lamps.real["light.one"] == before
-
-
-@pytest.mark.parametrize("reload", [False, True])
-@pytest.mark.parametrize("then", ["tap", "sync"])
-@pytest.mark.parametrize(("before", "by_hand"), [(72, None), (None, 72), (72, 255)])
-async def test_a_change_by_hand_right_after_a_flash_is_kept(hass, hass_ws_client, before, by_hand, then, reload):
-    async with _late_box(hass, hass_ws_client, late=.03) as (entry, send, lamps):
-        lamps.put("light.one", before)
-        await _tap(entry, send)
-        await lamps.settled()
-        assert lamps.real["light.one"] == before
-        lamps.put("light.one", by_hand, (255, 235, 186))  # even if it looks exactly like the flash
-        if reload:
-            assert await hass.config_entries.async_reload(entry.entry_id)
-        if then == "tap":
-            await _tap(entry, send)
-        else:
-            await (await _sync(hass, entry)).stop()
-        await lamps.settled()
-        assert lamps.real["light.one"] == by_hand
-
-
-async def test_a_change_by_hand_after_sync_is_kept(hass, hass_ws_client):
-    async with _late_box(hass, hass_ws_client) as (entry, send, lamps):
-        lamps.put("light.one", 72)
-        await (await _sync(hass, entry)).stop()
-        await lamps.settled()
-        lamps.put("light.one", None)
-        await _tap(entry, send)
-        await lamps.settled()
-        assert lamps.real["light.one"] is None
-
-
-async def test_a_flash_returns_to_the_tv_colour_if_sync_may_keep_it(hass, hass_ws_client):
-    async with _late_box(hass, hass_ws_client, late=.03) as (entry, send, lamps):
-        lamps.put("light.one", None)
-        await _tap(entry, send)
-        entry.runtime_data.outputs[0].restore = False
-        await (await _sync(hass, entry)).stop()
-        await lamps.settled()
-        assert lamps.real["light.one"] == 90
-        await _tap(entry, send)
-        await lamps.settled()
-        assert lamps.real["light.one"] == 90
-
-
-@pytest.mark.parametrize("before", [None, 72])
-async def test_a_lamp_is_put_back_before_it_has_reported_anything(hass, hass_ws_client, before):
-    """Home Assistant still shows the old state, but that doesn't mean that the lamp is in it."""
-    async with _late_box(hass, hass_ws_client, late=.5) as (entry, send, lamps):
-        lamps.put("light.one", before)
-        await _tap(entry, send)
-        await lamps.settled()
-        assert lamps.real["light.one"] == before
-
-
-async def test_fading_and_rounded_reports_are_not_a_change_by_hand(hass, hass_ws_client):
-    async with _late_box(hass, hass_ws_client) as (entry, send, lamps):
-        lamps.put("light.one", None)
-        lamps.round = lambda seen: {"brightness": seen["brightness"] and seen["brightness"] - 40, "colour": (255, 200, 90)}
-        for _ in range(3):
-            await _tap(entry, send)
-        await (await _sync(hass, entry, 50)).stop()
-        await _tap(entry, send)
-        await lamps.settled()
-        assert lamps.real["light.one"] is None
-
-
-@pytest.mark.parametrize("grouped", [False, True])
-async def test_lamps_that_report_at_different_times(hass, hass_ws_client, grouped):
-    """One lamp still reports the flash, the other has been changed by hand since."""
-    lights = ["light.one", "light.two"]
-    async with _late_box(hass, hass_ws_client, ["light.room"] if grouped else lights) as (entry, send, lamps):
-        lamps.put("light.one", None)
-        lamps.put("light.two", 72)
-        if grouped:
-            hass.states.async_set("light.room", "on", {"entity_id": lights, "supported_color_modes": ["rgb"],
-                                                       "color_mode": "rgb", "brightness": 72, "rgb_color": (1, 2, 3)})
-            obey = lamps._obey
-
-            async def turn(call):
-                ids = [e for i in cv.ensure_list(call.data["entity_id"]) for e in (lights if i == "light.room" else [i])]
-                await obey(type(call)(hass, call.domain, call.service, {**call.data, "entity_id": ids}, call.context))
-            for service in ("turn_on", "turn_off"):
-                hass.services.async_register("light", service, turn)
-        await _tap(entry, send)
-        assert lamps.real == {"light.one": None, "light.two": 72}
-        assert hass.states.get("light.one").state == "on"
-        lamps.put("light.two", 33)
-        await _tap(entry, send)
-        await lamps.settled()
-        assert lamps.real == {"light.one": None, "light.two": 33}
-
-
-@pytest.mark.parametrize("grouped", [False, True])
-@pytest.mark.parametrize("before", [None, (30, 150)])
-async def test_real_light_entities_that_fade_and_report_late(hass, hass_ws_client, before, grouped):
-    """The real light platform and light group, with lamps that report halfway through a fade."""
-    from homeassistant.components.light import ColorMode, LightEntity
-    from homeassistant.setup import async_setup_component
-    from pytest_homeassistant_custom_component.common import setup_test_component_platform
-
-    class Lamp(LightEntity):
-        _attr_should_poll = False
-        _attr_supported_color_modes = {ColorMode.HS}
-        _attr_color_mode = ColorMode.HS
-
-        def __init__(self, name, brightness):
-            self._attr_name = self._attr_unique_id = name
-            self.real = brightness
-            self._attr_is_on, self._attr_brightness, self._attr_hs_color = brightness is not None, brightness, (120, 50)
-
-        def _later(self, delay, on, brightness, hs):
-            def report():
-                self._attr_is_on, self._attr_brightness, self._attr_hs_color = on, brightness, hs
-                self.async_write_ha_state()
-            self.hass.loop.call_later(delay, report)
-
-        async def async_turn_on(self, **kwargs):
-            old, self.real = self.real or 0, kwargs.get("brightness", 255)
-            hs = kwargs.get("hs_color", self._attr_hs_color)
-            self._later(.06, True, (old + self.real) // 2 or 1, hs)
-            self._later(.12, True, self.real, hs)
-
-        async def async_turn_off(self, **kwargs):
-            self.real = None
-            self._later(.12, False, None, self._attr_hs_color)
-
-    lamps = [Lamp("one", before and before[0]), Lamp("two", before and before[1])]
-    setup_test_component_platform(hass, "light", lamps)
-    ids = ["light.one", "light.two"]
-    groups = [{"platform": "group", "name": "room", "entities": ids}] if grouped else []
-    assert await async_setup_component(hass, "light", {"light": [{"platform": "test"}, *groups]})
-    await hass.async_block_till_done()
-    from custom_components.syncbox_wled.outputs import LightOutput
-
-    def output():
-        return LightOutput(hass, "sub", "Room", ["light.room"] if grouped else ids, "all", 10, .5, True)
-
-    def real():
-        return tuple(lamp.real for lamp in lamps)
-
-    expected = before or (None, None)
-    with patch("custom_components.syncbox_wled.outputs.IDENTIFY_FOR", .1):
-        for wait in (0, .03, .07, .13):  # each time the lamps have got a bit further with their reports
-            out = output()
-            await out.flash()
-            await _until(lambda: not _flashing(out))
-            assert real() == expected
-            await asyncio.sleep(wait)
-            out = output()  # as after a reload
-            for _ in range(15):
-                out.update(GREY, 6, 4, 1, True)
-                await asyncio.sleep(.01)
-            assert real() == (90, 90)
-            await out.stop()
-            assert real() == expected
-            await asyncio.sleep(wait)
-        await asyncio.sleep(.2)
-        assert [hass.states.get(e).attributes.get("brightness") for e in ids] == list(expected)
-        await hass.services.async_call("light", "turn_on", {"entity_id": "light.one", "brightness": 200}, blocking=True)
-        await asyncio.sleep(.15)
-        await out.flash()
-        await _until(lambda: not _flashing(out))
-        assert real() == (200, expected[1])
-        await asyncio.sleep(.2)
-
-
-async def test_a_light_that_answers_too_late_does_not_stay_on(hass, hass_ws_client):
-    async with _late_box(hass, hass_ws_client) as (entry, send, lamps):
-        lamps.put("light.one", None)
-        obey = lamps._obey
-
-        async def slow(call):
-            await asyncio.sleep(.3)
-            await obey(call)
-
-        hass.services.async_register("light", "turn_on", slow)
-        with patch("custom_components.syncbox_wled.outputs.SERVICE_WAIT", .1):
-            await _tap(entry, send, wait=False)
-            await asyncio.sleep(.02)
-            await entry.runtime_data.outputs[0].stop()
-            await asyncio.sleep(.4)
-        await lamps.settled()
-        assert lamps.real["light.one"] is None
-
-
-async def test_no_flash_for_a_lamp_whose_state_is_unknown(hass, hass_ws_client):
-    async with _late_box(hass, hass_ws_client) as (entry, send, lamps):
-        hass.states.async_set("light.one", "unavailable", {})
-        async with asyncio.timeout(.2):  # and it doesn't keep trying
-            await _tap(entry, send)
-        assert not lamps.real
-
-
 @pytest.mark.parametrize("ending", ["stop", "unload", "sync off"])
 async def test_twinkly_never_starts_after_it_was_stopped(ending):
     out, modes, frames = _tree()
@@ -2601,19 +2116,83 @@ async def test_twinkly_never_starts_after_it_was_stopped(ending):
         await _until(lambda: out.active)
 
 
-async def test_an_unreachable_twinkly_is_tried_once_per_tap():
-    from custom_components.syncbox_wled.twinkly_output import TwinklyError
-    out, _, _ = _tree()
-    tries = []
+async def test_twinkly_sync_waits_for_the_mode_to_be_given_back():
+    out, modes, frames = _tree()
 
-    async def gestalt():
-        tries.append(1)
-        await asyncio.sleep(.02)
-        raise TwinklyError("offline")
+    async def stream():
+        out.live = True
+        async with asyncio.timeout(3):
+            while not out.active or not frames or frames[-1][1] != 90:
+                out.update(GREY, 6, 4, 1, True)
+                await asyncio.sleep(.005)
+        out.live = False
 
-    out.api.gestalt = gestalt
-    for _ in range(2):  # the second tap falls in the pause after a failed start
-        out.identify_until = asyncio.get_running_loop().time() + .4
-        await out.flash()
-        await asyncio.sleep(.2)
-        assert len(tries) == 1 and not _flashing(out)
+    await stream()
+    ending = asyncio.create_task(out.stop())
+    await asyncio.sleep(.01)
+    frames.clear()
+    await stream()  # sync starts again while the tree is still being given its mode back
+    await ending
+    assert modes == ["off", "rt", "off", "rt"] and all(mode == "rt" for mode, _ in frames)
+    await out.stop()
+    assert modes[-1] == "off" and not out.active
+
+
+async def test_plain_lights_and_twinkly_are_left_alone_without_sync(hass, hass_ws_client):
+    """Home Assistant can't tell a late report from a change by hand, so these flash only during sync."""
+    tree = {"data": {"host": "192.0.2.30"}, "subentry_type": "twinkly", "title": "Tree", "unique_id": None}
+    async with _box(hass, hass_ws_client, LAMP, tree) as (entry, send, _, _plan):
+        calls = []
+        for domain, service in (("scene", "create"), ("scene", "turn_on"), ("light", "turn_on"), ("light", "turn_off")):
+            hass.services.async_register(domain, service, lambda c: calls.append(c.service))
+        lamp, twinkly = entry.runtime_data.outputs
+        with patch.object(type(twinkly.api), "_req", side_effect=AssertionError("nothing is sent to the tree")):
+            for out in (lamp, twinkly):
+                reply = await send("identify", output=out.subentry_id)
+                assert reply["error"]["code"] == "inactive" and "syncing" in reply["error"]["message"]
+                assert not out.identify_until
+        await hass.async_block_till_done()
+        assert not calls
+        entry.runtime_data._task.cancel()
+        lamp.live = True
+        assert (await send("identify", output=lamp.subentry_id))["success"] and lamp.identify_until
+        lamp.update(GREY, 6, 4, 1, True)
+        await hass.async_block_till_done()
+        assert calls == ["create", "turn_on"]
+
+
+async def test_sync_never_undoes_a_change_made_between_two_sessions(hass, hass_ws_client):
+    """The old and the new white are close to each other and to the picture."""
+    from homeassistant.setup import async_setup_component
+    white = {4500: (255, 218, 187), 5000: (255, 228, 206)}
+    async with _box(hass, hass_ws_client, LAMP) as (entry, _send, _, _plan):
+        for service in ("create", "turn_on"):
+            hass.services.async_remove("scene", service)
+        assert await async_setup_component(hass, "scene", {})
+        await hass.async_block_till_done()
+
+        def show(kelvin=None, effect=None, rgb=None):
+            hass.states.async_set("light.one", "on", {
+                "supported_color_modes": ["color_temp", "rgb"], "color_mode": "color_temp" if kelvin else "rgb",
+                "color_temp_kelvin": kelvin, "rgb_color": tuple(rgb or white[kelvin]), "brightness": 255, "effect": effect})
+
+        async def turn_on(call):
+            show(call.data.get("color_temp_kelvin"), call.data.get("effect"), call.data.get("rgb_color"))
+
+        hass.services.async_register("light", "turn_on", turn_on)
+        await entry.runtime_data.stop()
+        lamp = entry.runtime_data.outputs[0]
+
+        def now():
+            attributes = hass.states.get("light.one").attributes
+            return attributes["color_temp_kelvin"], attributes["effect"]
+
+        for wanted in ((4500, "A"), (5000, "B")):
+            show(*wanted)
+            lamp._last_send = 0
+            lamp.update([white[4500]] * 24, 6, 4, 1, True)
+            await hass.async_block_till_done()
+            assert now() == (None, None)
+            await lamp.stop()
+            await hass.async_block_till_done()
+            assert now() == wanted

@@ -2,7 +2,7 @@
 
 Published versions follow the GitHub releases.
 
-## Unreleased · 0.6.4 beta 15
+## Unreleased · 0.6.4 beta 16
 
 Changes since 0.6.3. The [room card walkthrough](docs/room-card.md#your-first-layout)
 shows how to try a new mapping while keeping the current one.
@@ -60,9 +60,8 @@ shows how to try a new mapping while keeping the current one.
   height. Use wall snapping, height guides and optional snapping to the screen edges or centre.
 * Attach lights to a moving TV, keep freestanding lights independent and add an optional viewing
   position. The screen glow follows the preview colours. The decorative cabinet has been removed.
-* Select lights by name below the plan. **Identify on tap** makes a light flash briefly, also while
-  **Screen sync** is off. Afterwards the integration asks the light to return to the state it last reported.
-  A light that is slow to report or doesn’t answer may have to be set back by hand.
+* Select lights by name below the plan. **Identify on tap** makes a light flash briefly.
+  WLED and Hue lights can also flash while they aren't syncing. Twinkly and other lights flash only during sync.
   New rooms keep unplaced outputs on their configured mappings unless you enable pausing.
 
 ### Colour mapping and balance

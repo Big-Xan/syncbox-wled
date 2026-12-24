@@ -222,7 +222,7 @@ async def _register_card(hass: HomeAssistant) -> None:
     lovelace = hass.data.get("lovelace")
     resources = (lovelace.get("resources") if isinstance(lovelace, dict)
                  else getattr(lovelace, "resources", None))
-    url = f"{CARD_URL}?v=0.6.4b15"
+    url = f"{CARD_URL}?v=0.6.4b16"
     try:
         if resources is not None:
             if hasattr(resources, "async_get_info"):
@@ -853,7 +853,7 @@ async def ws_trial(hass, connection, msg):
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_identify(hass, connection, msg):
-    """Highlight a light in the running stream or, without one, on its own. No switch or setting changes."""
+    """Highlight a light in the running stream. WLED and Hue can also flash without one. No switch or setting changes."""
     entry = _entry(hass, msg["entry_id"])
     output = entry.runtime_data.output(msg["output"]) if entry else None
     if not output:
@@ -863,6 +863,10 @@ async def ws_identify(hass, connection, msg):
     section = msg.get("section", False)
     if section and (not hasattr(output, "mapper") or not leds or not 0 <= leds[0] <= leds[1] < output.led_count):
         connection.send_error(msg["id"], "invalid", "Check this strip’s first and last LED numbers.")
+        return
+    if not output.live and not output.flashes_alone:
+        connection.send_error(msg["id"], "inactive",
+                              "This light flashes only while it’s syncing. WLED and Hue lights can flash at any time.")
         return
     if hasattr(output, "config_id"):
         channels = set(msg.get("channels", []))
