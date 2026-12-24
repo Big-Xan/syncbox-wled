@@ -2,7 +2,7 @@
 
 Published versions follow the GitHub releases.
 
-## Unreleased · 0.6.4 beta 14
+## Unreleased · 0.6.4 beta 15
 
 Changes since 0.6.3. The [room card walkthrough](docs/room-card.md#your-first-layout)
 shows how to try a new mapping while keeping the current one.
@@ -61,7 +61,8 @@ shows how to try a new mapping while keeping the current one.
 * Attach lights to a moving TV, keep freestanding lights independent and add an optional viewing
   position. The screen glow follows the preview colours. The decorative cabinet has been removed.
 * Select lights by name below the plan. **Identify on tap** makes a light flash briefly, also while
-  **Screen sync** is off. The light then goes back to what it was doing.
+  **Screen sync** is off. Afterwards the integration asks the light to return to the state it last reported.
+  A light that is slow to report or doesn’t answer may have to be set back by hand.
   New rooms keep unplaced outputs on their configured mappings unless you enable pausing.
 
 ### Colour mapping and balance

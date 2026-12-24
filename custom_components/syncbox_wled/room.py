@@ -222,7 +222,7 @@ async def _register_card(hass: HomeAssistant) -> None:
     lovelace = hass.data.get("lovelace")
     resources = (lovelace.get("resources") if isinstance(lovelace, dict)
                  else getattr(lovelace, "resources", None))
-    url = f"{CARD_URL}?v=0.6.4b14"
+    url = f"{CARD_URL}?v=0.6.4b15"
     try:
         if resources is not None:
             if hasattr(resources, "async_get_info"):

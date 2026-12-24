@@ -134,6 +134,7 @@ class TwinklyOutput(OutputBase):
         self._token8 = b""
         self._tx: socket.socket | None = None  # opened on first frame
         self._lock = asyncio.Lock()  # one mode change at a time, up to the tree's answer
+        self._wanted = False  # sync wants the stream; a planned start checks this when its turn comes
         self._keep_rt = False  # another app already had the tree in real-time mode when it was asked to flash
         self._last_send = self._last_data = self._last_check = 0.0
         self._retry_after = 0.0
@@ -141,10 +142,11 @@ class TwinklyOutput(OutputBase):
         self.error: str | None = None
 
     # -------------------------------------------------------------- lifecycle
-    async def _start(self, flash: bool = False) -> None:
+    async def _start(self, flash: bool = False, planned: bool = False) -> None:
         async with self._lock:
-            if not self.active:
-                await self._take_over(flash)
+            if self.active or self._closed or (planned and not self._wanted) or (flash and self._ending):
+                return  # stopped, or no longer needed, by the time it was this one's turn
+            await self._take_over(flash)
 
     async def _take_over(self, flash: bool) -> None:
         try:
@@ -182,6 +184,7 @@ class TwinklyOutput(OutputBase):
                 self.error = str(err) or type(err).__name__
 
     async def _release(self) -> None:
+        self._wanted = False
         async with self._lock:
             if not self.active:
                 return
@@ -235,6 +238,7 @@ class TwinklyOutput(OutputBase):
     def update(self, zones, cols: int, rows: int, brightness: float, live: bool) -> None:  # noqa: ANN001
         now = time.monotonic()
         loop = asyncio.get_running_loop()
+        self._wanted = live
         if live:
             self._last_data = now
         elif self.active and now - self._last_data > STOP_AFTER and not self._flashing:
@@ -245,7 +249,7 @@ class TwinklyOutput(OutputBase):
             return
         if not self.active:
             if not self._lock.locked() and now >= self._retry_after:
-                loop.create_task(self._start())
+                loop.create_task(self._start(planned=True))
             return
         if not self._lock.locked() and now - self._last_check > CHECK_EVERY:
             self._last_check = now
@@ -264,7 +268,11 @@ class TwinklyOutput(OutputBase):
 
     async def _run_flash(self) -> None:
         if not self.active:
-            await self._start(flash=True)
+            if time.monotonic() >= self._retry_after:
+                await self._start(flash=True)
+            if not self.active:
+                self.identify_until = 0.0  # don't keep trying a tree that doesn't answer
+                return
             self.identify_until = max(self.identify_until, time.monotonic() + IDENTIFY_FOR)  # logging in took a while
         try:
             while self.active and not self.live and (pulse := self._highlighting()):
