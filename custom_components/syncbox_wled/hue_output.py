@@ -39,7 +39,7 @@ class HueOutput(OutputBase):
         self._stream: HueStream | None = None
         self._channels: dict[int, tuple[float, float]] = {}  # id -> (x, z)
         self.channel_info: list[dict] = []  # for the room card: id, name, Hue position
-        self._connecting = False
+        self._pending: asyncio.Task | None = None  # connecting to the bridge
         self._last_send = 0.0
         self._last_data = 0.0
         self._retry_after = 0.0
@@ -54,7 +54,6 @@ class HueOutput(OutputBase):
             return await r.json(content_type=None)
 
     async def _start(self) -> None:
-        self._connecting = True
         try:
             info = await self._api("GET")
             cfg = info["data"][0]
@@ -71,9 +70,11 @@ class HueOutput(OutputBase):
             self._retry_after = time.monotonic() + 15
             _LOGGER.warning("Hue entertainment start failed: %s", self.error)
         finally:
-            self._connecting = False
+            self._pending = None
 
     async def stop(self) -> None:
+        if self._pending:  # otherwise the stream would open after this and stay open
+            await asyncio.wait({self._pending})
         if self._stream:
             self._stream.close()
             self._stream = None
@@ -95,8 +96,8 @@ class HueOutput(OutputBase):
         if not streaming:
             return
         if not self._stream:
-            if not self._connecting and now >= self._retry_after:
-                asyncio.get_running_loop().create_task(self._start())
+            if not self._pending and now >= self._retry_after:
+                self._pending = asyncio.get_running_loop().create_task(self._start())
             return
         if now - self._last_send < 1 / HUE_FPS:
             return
