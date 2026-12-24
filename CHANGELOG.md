@@ -122,9 +122,9 @@ shows how to try a new mapping while keeping the current one.
 * Expand the setup and troubleshooting guides with an illustrated room tutorial and examples
   captured using simulated devices.
 
-An anonymous contributor designed and tested the multi-room workflow, guided the room and
+[@Big-Xan](https://github.com/Big-Xan) designed and tested the multi-room workflow, guided the room and
 strip editor changes, and contributed the implementation, regression tests and illustrated guides.
-Hardware verification of this beta is still in progress.
+This beta was checked on real WLED and Hue lights in one room, but not on a real Twinkly.
 
 ## 0.6.3 (2026-12-21)
 
