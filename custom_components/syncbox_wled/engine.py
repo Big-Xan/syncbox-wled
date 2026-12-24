@@ -212,23 +212,29 @@ class SyncEngine:
                 c[j] += (t[j] - c[j]) * a
         return True
 
+    def _sending(self, picture: bool) -> bool:
+        """Whether colours go out at all, given that there is a picture or not."""
+        if not self.trial:
+            return picture and self.enabled
+        mode = self.trial["mode"]
+        return ((mode == "rainbow" or picture and (self.enabled or mode == "temporary_live"))
+                and time.monotonic() < self.trial["until"])
+
+    def feeds(self, output, picture: bool) -> bool:  # noqa: ANN001
+        """Whether this output gets those colours."""
+        return bool(self._sending(picture) and output.enabled and not output.idle and self.level(output.subentry_id)
+                    and not self._changing)
+
     def _tick(self) -> None:
         have = self._smooth()
         f = self.frame
         cols, rows = (f.cols, f.rows) if f else (0, 0)
         zones = self._cur
-        sending = have and self.enabled
-        if self.trial:
-            mode = self.trial["mode"]
-            if mode == "rainbow":
-                zones, cols, rows, sending = _RAINBOW, 6, 4, True
-            elif mode == "temporary_live":
-                sending = have
-            sending = sending and time.monotonic() < self.trial["until"]
+        if self.trial and self.trial["mode"] == "rainbow":
+            zones, cols, rows = _RAINBOW, 6, 4
         for o in self.outputs:
             level = self.level(o.subentry_id)
-            live = bool(sending and o.enabled and not o.idle and level and not self._changing)
-            o.live = live
+            live = o.live = self.feeds(o, have)
             try:
                 o.update(zones, cols, rows, self.balance * self.brightness / 100.0 * o.brightness / 100.0 * level / 100, live)
             except Exception:  # noqa: BLE001 - one bad output must not stop the others

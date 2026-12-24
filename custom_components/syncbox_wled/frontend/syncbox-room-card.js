@@ -815,10 +815,7 @@ class SyncBoxRoomCard extends HTMLElement {
     $("keep").onclick=()=>this._finishTrial(true);
     $("undoTrial").onclick=()=>this._finishTrial(false);
     $("identify").checked=this._identify;
-    $("identify").onchange=e=>{
-      this._identify=e.target.checked;
-      $("identifyMsg").textContent=this._identify ? "Tap a light to make it flash. Without sync, only WLED and Hue lights can." : "";
-    };
+    $("identify").onchange=e=>this._setIdentify(e.target.checked);
     this.shadowRoot.querySelector(".tabs").onkeydown=e=>{
       if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key)) return;
       e.preventDefault();
@@ -1396,6 +1393,12 @@ class SyncBoxRoomCard extends HTMLElement {
     el.scrollLeft=scroll;
   }
 
+  _setIdentify(on){
+    this._identify=on;
+    this._taps=(this._taps || 0)+1; // answers to earlier taps no longer matter
+    this.shadowRoot.getElementById("identifyMsg").textContent=on ? "Tap a light to make it flash. Without sync, only WLED and Hue outputs can." : "";
+  }
+
   async _pulse(o,pt=null){
     if(!this._identify) return;
     const command={type:"syncbox_wled/room/identify",entry_id:this._entryId,output:o.output};
@@ -1409,7 +1412,8 @@ class SyncBoxRoomCard extends HTMLElement {
         command.last=Math.min(command.last,ids[pt]+4);
       }
     }
-    const msg=text=>{if(this._entryId===command.entry_id) this.shadowRoot.getElementById("identifyMsg").textContent=text};
+    const tap=this._taps=(this._taps || 0)+1; // a Hue bridge can answer after a later tap has been refused
+    const msg=text=>{if(tap===this._taps && this._identify && this._entryId===command.entry_id) this.shadowRoot.getElementById("identifyMsg").textContent=text};
     try {await this._hass.callWS(command); msg("");}
     catch(err){msg(err.message);}
   }

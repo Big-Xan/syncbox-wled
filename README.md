@@ -23,9 +23,9 @@ own requirements.
 ## What's new in 0.6.4
 
 The biggest update so far, and a community contribution by
-[@Big-Xan](https://github.com/Big-Xan): **about 7,800 new lines of code, tests and guides across 46 files**.
+[@Big-Xan](https://github.com/Big-Xan): **about 7,900 new lines of code, tests and guides across 46 files**.
 It rebuilds the room card and adds saved layouts, support for several boxes and illustrated guides.
-The project now has **172 automated tests**, up from 34. See the [credits](#credits).
+The project now has **174 automated tests**, up from 34. See the [credits](#credits).
 
 <img align="right" width="230" src="docs/images/mobile-height.png" alt="The room card on a phone, with room tools and height controls open">
 

@@ -2,7 +2,7 @@
 
 Published versions follow the GitHub releases.
 
-## Unreleased · 0.6.4 beta 16
+## Unreleased · 0.6.4 beta 17
 
 Changes since 0.6.3. The [room card walkthrough](docs/room-card.md#your-first-layout)
 shows how to try a new mapping while keeping the current one.
@@ -61,7 +61,8 @@ shows how to try a new mapping while keeping the current one.
 * Attach lights to a moving TV, keep freestanding lights independent and add an optional viewing
   position. The screen glow follows the preview colours. The decorative cabinet has been removed.
 * Select lights by name below the plan. **Identify on tap** makes a light flash briefly.
-  WLED and Hue lights can also flash while they aren't syncing. Twinkly and other lights flash only during sync.
+  WLED and Hue Entertainment outputs can also flash while they aren't syncing. Twinkly and other colour lights,
+  including Hue lamps added as plain lights, flash only during sync.
   New rooms keep unplaced outputs on their configured mappings unless you enable pausing.
 
 ### Colour mapping and balance

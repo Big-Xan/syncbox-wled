@@ -2153,12 +2153,50 @@ async def test_plain_lights_and_twinkly_are_left_alone_without_sync(hass, hass_w
                 assert not out.identify_until
         await hass.async_block_till_done()
         assert not calls
-        entry.runtime_data._task.cancel()
+        engine = entry.runtime_data
+        engine._task.cancel()
         lamp.live = True
-        assert (await send("identify", output=lamp.subentry_id))["success"] and lamp.identify_until
+        with patch.object(type(engine), "streaming", True):
+            assert (await send("identify", output=lamp.subentry_id))["success"] and lamp.identify_until
         lamp.update(GREY, 6, 4, 1, True)
         await hass.async_block_till_done()
         assert calls == ["create", "turn_on"]
+
+
+async def test_a_tap_right_after_sync_ended_is_not_saved_for_later(hass, hass_ws_client):
+    """The engine notices at its next tick that sync has ended, but a tap can come before that."""
+    wled = {"data": {"host": "127.0.0.1", "led_count": 10, "mode": "segments", "segments": "0-9 all"},
+            "subentry_type": "wled", "title": "Strip", "unique_id": None}
+    async with _box(hass, hass_ws_client, LAMP, wled) as (entry, send, _, _plan):
+        engine = entry.runtime_data
+        engine._task.cancel()
+        lamp, strip = engine.outputs
+        strip._send = lambda data: None
+        future = asyncio.get_running_loop().time() + 30
+
+        async def tap(out, streaming=True):
+            out.live, out.identify_until = True, 0.0  # as the last tick left it
+            with patch.object(type(engine), "streaming", streaming):
+                return await send("identify", output=out.subentry_id)
+
+        async def refused(streaming=True):
+            reply = await tap(lamp, streaming)
+            return reply.get("error", {}).get("code") == "inactive" and not lamp.identify_until
+
+        assert (await tap(lamp))["success"] and lamp.identify_until
+        assert await refused(streaming=False)
+        for owner, name, value in ((engine, "enabled", False), (engine, "_changing", True), (lamp, "enabled", False),
+                                   (lamp, "idle", True), (engine, "room", {"levels": {lamp.subentry_id: 0}})):
+            with patch.object(owner, name, value):
+                assert await refused(), name
+        with patch.object(engine, "enabled", False):
+            assert (await tap(strip))["success"] and not strip.live and strip._flashing  # it flashes by itself instead
+            await strip.stop()
+            for mode, streaming, until, works in (("rainbow", False, future, True), ("temporary_live", True, future, True),
+                                                  ("temporary_live", False, future, False), ("live", True, future, False),
+                                                  ("rainbow", False, 0, False)):
+                with patch.object(engine, "trial", {"mode": mode, "until": until}):
+                    assert await refused(streaming) != works, (mode, streaming, until)
 
 
 async def test_sync_never_undoes_a_change_made_between_two_sessions(hass, hass_ws_client):

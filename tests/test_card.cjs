@@ -397,3 +397,31 @@ test("Identify says why nothing flashed, next to its switch", async () => {
     assert.equal(fields.identifyMsg.textContent, fails ? "This light isn’t connected." : "");
   }
 });
+
+test("only the latest tap says what Identify did", async () => {
+  const replies = [];
+  const {c, fields} = liveCard({_identify:true});
+  fields.identifyMsg = {textContent:""};
+  c._hass = {callWS: () => new Promise((resolve, reject) => replies.push({resolve, reject}))};
+  const tap = () => c._pulse({output:"lamp", kind:"point"});
+  const refuse = i => replies[i].reject({message:"Only while syncing."});
+
+  let taps = [tap(), tap()];  // a slow Hue bridge, then a plain light that is refused at once
+  refuse(1); await taps[1];
+  replies[0].resolve(); await taps[0];
+  assert.equal(fields.identifyMsg.textContent, "Only while syncing.");
+
+  taps = [tap(), tap()];  // the other way round
+  replies[3].resolve(); await taps[1];
+  refuse(2); await taps[0];
+  assert.equal(fields.identifyMsg.textContent, "");
+
+  taps = [tap()];
+  c._setIdentify(false); c._setIdentify(true);
+  const hint = fields.identifyMsg.textContent;
+  assert.match(hint, /Tap a light/);
+  refuse(4); await taps[0];
+  assert.equal(fields.identifyMsg.textContent, hint);
+  c._setIdentify(false);
+  assert.equal(fields.identifyMsg.textContent, "");
+});
