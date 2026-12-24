@@ -35,8 +35,8 @@ shows how to try a new mapping while keeping the current one.
   nothing, on the lights or in storage. The files from earlier versions are read once and left as they are.
 * If Home Assistant can't check whether a change was saved, or its answer gets lost, the card says so and looks up
   what is stored instead of reporting a failure. If exactly that change was saved, it is finished then.
-* A change that has started is always finished, also when Home Assistant stops the request halfway, so the
-  lights and the layout file always match.
+* While Home Assistant is running, a change that has started is finished even if its request is cancelled, so the
+  lights and the layout file keep matching. After a shutdown, the next start uses what was saved.
 * If a trial was already over when you choose **Keep changes**, the card looks up the live layout and tells you whether
   it changed.
 * A layout file that was changed outside the integration never reaches the lights by itself. Reload the box to use it.
